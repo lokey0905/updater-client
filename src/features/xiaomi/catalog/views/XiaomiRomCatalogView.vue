@@ -42,6 +42,7 @@ const romDownloadStore = useXiaomiRomDownloadStore()
 const packageInspectionStore = useXiaomiPackageInspectionStore()
 const flashSessionStore = useXiaomiFlashSessionStore()
 const experimentalFlashingEnabled = featureFlags.experimentalFlashing
+const fastbootDiagnosticsEnabled = featureFlags.fastbootDiagnostics
 const { normalizedCodename, status, result, errorMessage, selectedRomId } =
   storeToRefs(catalogStore)
 const {
@@ -273,6 +274,15 @@ onBeforeUnmount(() => {
     class="min-h-full bg-gradient-to-b from-cyan-50/60 to-transparent px-4 py-8 sm:px-6 lg:px-10 dark:from-cyan-950/20"
   >
     <div class="mx-auto max-w-7xl space-y-8">
+      <nav v-if="fastbootDiagnosticsEnabled" class="flex justify-end" aria-label="診斷功能">
+        <RouterLink
+          class="rounded-xl border border-cyan-300 bg-white px-4 py-2 text-sm font-medium text-cyan-800 hover:bg-cyan-50 dark:border-cyan-800 dark:bg-white/5 dark:text-cyan-200"
+          :to="{ name: 'fastboot_diagnostics' }"
+        >
+          Fastboot 唯讀診斷
+        </RouterLink>
+      </nav>
+
       <XiaomiDeviceCombobox
         v-model="searchText"
         :error-message="comboboxError"

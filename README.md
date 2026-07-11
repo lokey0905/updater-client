@@ -62,11 +62,20 @@ Xiaomi 功能不依賴 `VITE_API_HOSTNAME`；未設定舊 LineageOS API 變數�
 
 ```dotenv
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
+VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
 VITE_BASE_PATH=/
 ```
 
-- `false`：保留 ROM 查詢、詳細資料、下載、MD5、TGZ inventory 與 FlashPlan preview；不顯示裝置連線或刷入按鈕，也不要求 WebUSB 權限。
-- `true`：顯示「實驗性 Fastboot 刷寫」，但仍必須通過既有 product、unlocked、MD5、檔案與計畫 preflight。
+- `VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true`：只開放連線、逐項讀取 getvar 與去識別 JSON 匯出，不需要啟用刷寫。
+- `VITE_ENABLE_EXPERIMENTAL_FLASHING=false`：保留 ROM 查詢、下載、MD5、TGZ inventory 與 FlashPlan preview，但不顯示實體刷寫 UI。
+- `VITE_ENABLE_EXPERIMENTAL_FLASHING=true`：顯示「實驗性 Fastboot 刷寫」，仍必須通過既有 product、unlocked、MD5、檔案與計畫 preflight。
+
+本機唯讀實機測試建議使用：
+
+```dotenv
+VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true
+VITE_ENABLE_EXPERIMENTAL_FLASHING=false
+```
 
 旗標只在 Vite 建置時由環境變數決定，不能透過 URL query、localStorage 或 console 開啟。範例設定見 [`.env.example`](.env.example)。
 
@@ -108,6 +117,7 @@ GitHub Pages workflow 使用：
 ```dotenv
 VITE_BASE_PATH=/updater-client/
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
+VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
 ```
 
 預期網址：

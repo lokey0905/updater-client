@@ -22,6 +22,7 @@ jobs:
     env:
       VITE_BASE_PATH: /updater-client/
       VITE_ENABLE_EXPERIMENTAL_FLASHING: "false"
+      VITE_ENABLE_FASTBOOT_DIAGNOSTICS: "false"
 
     steps:
       - name: Checkout

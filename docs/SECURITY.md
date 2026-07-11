@@ -6,9 +6,12 @@
 
 ```dotenv
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
+VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
 ```
 
-旗標為建置時設定，只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。關閉時仍可查詢 ROM、下載或選擇 TGZ、驗證 MD5、掃描 archive 及預覽 FlashPlan，但不掛載裝置連線與刷入 UI。
+兩個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、驗證 MD5、掃描 archive 及預覽 FlashPlan。
+
+唯讀診斷透過 `ReadonlyFastbootProbe` facade 限制能力，Vue component 與 Pinia store 不持有完整 Fastboot transport。允許的方法只有 connect、disconnect、isConnected 與 getVariable；匯出使用固定欄位 allowlist，不包含 USB serial、USB device object 或本機路徑。
 
 ## 腳本 allowlist
 

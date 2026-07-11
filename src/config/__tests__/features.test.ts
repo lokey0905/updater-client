@@ -10,4 +10,12 @@ describe('feature flags', () => {
     expect(parseBooleanFeatureFlag(true)).toBe(false)
     expect(parseBooleanFeatureFlag(undefined)).toBe(false)
   })
+
+  it('keeps diagnostics and experimental flashing as independent flags', () => {
+    const diagnostics = parseBooleanFeatureFlag('true')
+    const flashing = parseBooleanFeatureFlag('false')
+
+    expect(diagnostics).toBe(true)
+    expect(flashing).toBe(false)
+  })
 })

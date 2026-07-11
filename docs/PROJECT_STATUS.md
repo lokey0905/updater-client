@@ -80,18 +80,20 @@ names.yml
 - 沒有可信上游 MD5 時允許下載，但不允許進入實際刷寫。
 - USB permission 只在使用者明確點擊後要求。
 - 正式建置的 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 預設為 `false`；關閉時只保留下載、檢查與預覽，不掛載實體 Fastboot UI。
+- `VITE_ENABLE_FASTBOOT_DIAGNOSTICS` 獨立控制只讀 getvar 頁面；正式建置預設關閉，開啟時也不會啟用刷寫 UI。
 
 ## 品質狀態
 
 - `pnpm run type-check`：通過。
 - `pnpm run lint`：通過。
-- `pnpm run test`：21 個 test files、117 個測試通過。
+- `pnpm run test`：24 個 test files、148 個測試通過。
 - `pnpm run build`：通過，fastboot.js 產生獨立動態 chunk。
 - Build 仍有兩則來自既有 `@vueuse/core` 的 Rolldown pure-annotation 警告，不影響輸出。
 
 ## 尚未完成與已知限制
 
 - 尚未以實體裝置驗證完整 Fastboot 流程；目前執行測試使用 mock transport。
+- Fastboot 唯讀診斷已具備 mock 回歸與去識別匯出，但本分支尚未取得實體裝置測試結果。
 - `format`、`fastboot -w`、不同 bootloader 的回應格式、超大型 sparse image 與 fastbootd reconnect 需要受控實機測試。
 - `format` 與 `fastboot -w` 已保留為可解析／可預覽 operation，但 preflight 與實際 adapter 會在完成上述驗證前拒絕執行。
 - File System Access API 與 WebUSB 主要依賴 Chromium 系瀏覽器。

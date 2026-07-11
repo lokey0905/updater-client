@@ -1,11 +1,26 @@
-import type { RouteLocationNormalized } from 'vue-router'
+import type { RouteLocationNormalized, RouteRecordRaw } from 'vue-router'
 import { createRouter, createWebHashHistory } from 'vue-router'
 
 import DeviceView from '../views/DeviceView.vue'
 import ErrorView from '../views/ErrorView.vue'
 import HomeView from '../views/HomeView.vue'
 import SideBar from '../components/sidebar/SideBar.vue'
+import { featureFlags } from '@/config/features'
 import { useUiStore } from '@/stores/ui.ts'
+
+export function createFastbootDiagnosticsRoutes(enabled: boolean): RouteRecordRaw[] {
+  if (!enabled) return []
+
+  return [
+    {
+      path: '/diagnostics/fastboot',
+      name: 'fastboot_diagnostics',
+      components: {
+        main: () => import('@/features/fastboot-diagnostics/views/FastbootDiagnosticsView.vue')
+      }
+    }
+  ]
+}
 
 const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
@@ -17,6 +32,7 @@ const router = createRouter({
         main: () => import('@/features/xiaomi/catalog/views/XiaomiRomCatalogView.vue')
       }
     },
+    ...createFastbootDiagnosticsRoutes(featureFlags.fastbootDiagnostics),
     {
       path: '/',
       name: 'home_view',

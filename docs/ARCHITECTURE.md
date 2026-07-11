@@ -86,6 +86,14 @@ Executor 逐筆等待成功後才進入下一筆，失敗立即停止。`flash_a
 
 實體 Fastboot UI 另受 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 建置旗標控制。預設 `false` 時，FlashPlan preview 仍可使用，但 `XiaomiFlashSessionPanel` 不會掛載，因此沒有可觸發 WebUSB 的操作。旗標集中在 `src/config/features.ts`，不讀取 query、localStorage 或其他 runtime override。
 
+## Fastboot 唯讀診斷
+
+`src/features/fastboot-diagnostics/` 與刷寫 workflow 分離。`FastbootDiagnosticService` 是唯一可建立 WebUSB adapter 的 diagnostics 模組，並立即將它包裝成 frozen `ReadonlyFastbootProbe` facade。Store 與 Vue component 只能取得 connect、disconnect、isConnected 與 getVariable，無法取得 flash、erase、format、wipe、setActive、reboot 或 lockBootloader。
+
+必要的 product 與每個選擇性變數都獨立讀取。選擇性 getvar 失敗只會留下 error category；product 缺失或實體斷線才會令整體診斷失敗。匯出器以固定變數與欄位 allowlist 重建 JSON，不序列化 transport、USB device、serial、ROM 或本機檔案資訊。
+
+`VITE_ENABLE_FASTBOOT_DIAGNOSTICS` 與 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 彼此獨立。前者只控制 `/diagnostics/fastboot` 路由與導覽入口；正式 Pages 部署將兩者都固定為 `false`。
+
 ## Protocol adapters
 
 `src/core/transports/`、`firmware/`、`workflow/` 與 `errors/` 定義穩定邊界。Fastboot 已有 WebUSB adapter；未來 ADB、Odin 或 Amlogic adapter 仍必須在使用者明確開始對應流程時才動態 import。Catalog、Detail、Download、TGZ inspection 與 FlashPlan preview 不會要求 USB permission。
@@ -94,4 +102,4 @@ Executor 逐筆等待成功後才進入下一筆，失敗立即停止。`flash_a
 
 Router 使用 hash history，公開路徑為 `/updater-client/#/xiaomi/roms`。Vite 透過 `VITE_BASE_PATH` 設定資產 base，不要求靜態伺服器提供 SPA rewrite。
 
-Pages workflow 固定 `VITE_ENABLE_EXPERIMENTAL_FLASHING=false`，避免尚未完成實體裝置驗證的流程出現在正式靜態部署。
+Pages workflow 固定 `VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 與 `VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false`，避免尚未完成實體裝置驗證的流程出現在正式靜態部署。
