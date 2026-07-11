@@ -28,3 +28,49 @@ coverage
 *.sw?
 
 *.tsbuildinfo
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Vite and tool caches
+.vite/
+.cache/
+.wrangler/
+
+# Test output
+test-results/
+playwright-report/
+
+# Downloaded firmware and extracted images
+/downloads/
+/firmware/
+/roms/
+/extracted/
+/tmp/
+/temp/
+
+*.tgz
+*.tar
+*.tar.gz
+*.img
+*.bin
+*.raw
+*.part
+*.zip
+*.md5
+
+# Credentials and signing material
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.cer
+
+# Local exported flash logs
+flash-logs/
+*.flash-log.json

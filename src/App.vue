@@ -9,7 +9,8 @@ import { useSeoMeta } from '@unhead/vue'
 import HorizontalLoader from './components/utils/HorizontalLoader.vue'
 
 useSeoMeta({
-  titleTemplate: (title) => (title ? `${title} | LineageOS Downloads` : 'LineageOS Downloads'),
-  ogTitle: 'LineageOS Downloads'
+  titleTemplate: (title) =>
+    title ? `${title} | Web Flasher` : 'Xiaomi Fastboot ROM | Web Flasher',
+  ogTitle: 'Xiaomi Fastboot ROM | Web Flasher'
 })
 </script>

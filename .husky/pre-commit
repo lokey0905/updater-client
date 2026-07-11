@@ -1,3 +1,25 @@
-pnpm run lint
-pnpm run type-check
-pnpm run format --check --no-write
+set -e
+
+run_pnpm() {
+  if command -v pnpm >/dev/null 2>&1; then
+    pnpm "$@"
+  elif command -v cmd.exe >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && cmd.exe //d //c pnpm.cmd --version >/dev/null 2>&1; then
+    cmd.exe //d //c pnpm.cmd "$@"
+  else
+    return 1
+  fi
+}
+
+if run_pnpm run lint; then
+  run_pnpm run type-check
+  run_pnpm run format:check
+elif [ -n "${NODE_BINARY:-}" ]; then
+  "$NODE_BINARY" node_modules/eslint/bin/eslint.js .
+  "$NODE_BINARY" node_modules/vue-tsc/bin/vue-tsc.js -b
+  "$NODE_BINARY" node_modules/prettier/bin/prettier.cjs --check \
+    vite.config.ts vitest.config.ts src/App.vue src/router/index.ts \
+    src/config/ src/core/ src/features/
+else
+  echo "pnpm and Node.js are required to run pre-commit checks." >&2
+  exit 1
+fi

@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest'
+
+import type { XiaomiFlashPlan } from '../../flash-plan/types'
+import {
+  XiaomiImageExtractor,
+  type XiaomiExtractionDirectoryHandle,
+  type XiaomiExtractionFileHandle
+} from '../services/XiaomiImageExtractor'
+import type { XiaomiPackageInspection } from '../types'
+import { chunkedStream, createTar } from './tarTestUtils'
+
+class MemoryFileHandle implements XiaomiExtractionFileHandle {
+  readonly chunks: Uint8Array[] = []
+  readonly name: string
+
+  constructor(name: string) {
+    this.name = name
+  }
+
+  createWritable() {
+    return Promise.resolve({
+      write: (chunk: Uint8Array) => {
+        this.chunks.push(chunk.slice())
+        return Promise.resolve()
+      },
+      close: () => Promise.resolve(),
+      abort: () => {
+        this.chunks.length = 0
+        return Promise.resolve()
+      }
+    })
+  }
+
+  getFile(): Promise<File> {
+    return Promise.resolve(
+      new File(
+        this.chunks.map((chunk) => new Uint8Array(chunk)),
+        this.name
+      )
+    )
+  }
+}
+
+class MemoryDirectoryHandle implements XiaomiExtractionDirectoryHandle {
+  readonly directories = new Map<string, MemoryDirectoryHandle>()
+  readonly files = new Map<string, MemoryFileHandle>()
+
+  getDirectoryHandle(name: string): Promise<MemoryDirectoryHandle> {
+    let directory = this.directories.get(name)
+    if (!directory) {
+      directory = new MemoryDirectoryHandle()
+      this.directories.set(name, directory)
+    }
+    return Promise.resolve(directory)
+  }
+
+  getFileHandle(name: string): Promise<MemoryFileHandle> {
+    let file = this.files.get(name)
+    if (!file) {
+      file = new MemoryFileHandle(name)
+      this.files.set(name, file)
+    }
+    return Promise.resolve(file)
+  }
+}
+
+function plan(): XiaomiFlashPlan {
+  return {
+    mode: 'clean-all',
+    sourceScript: 'sea_global_images/flash_all.bat',
+    operations: [
+      { type: 'flash', partition: 'boot', archivePath: 'images/boot.img' },
+      { type: 'flash', partition: 'vbmeta', archivePath: 'images/vbmeta.img' }
+    ],
+    referencedFiles: ['images/boot.img', 'images/vbmeta.img'],
+    missingFiles: [],
+    unsupportedLines: [],
+    ignoredLines: [],
+    expectedProducts: ['sea'],
+    effects: {
+      wipesUserdata: false,
+      wipesMetadata: false,
+      locksBootloader: false,
+      changesSlot: false,
+      requiresFastbootd: false,
+      flashesCriticalPartitions: true
+    },
+    executable: true
+  }
+}
+
+describe('XiaomiImageExtractor', () => {
+  it('streams one TAR pass and writes only files referenced by the selected plan', async () => {
+    const archive = createTar([
+      { name: 'sea_global_images/flash_all.bat', content: 'fastboot flash boot images/boot.img' },
+      { name: 'sea_global_images/images/boot.img', content: new Uint8Array([1, 2, 3]) },
+      { name: 'sea_global_images/images/vbmeta.img', content: new Uint8Array([4, 5]) },
+      { name: 'sea_global_images/images/super.img', content: new Uint8Array(1024 * 1024) }
+    ])
+    const inspection: XiaomiPackageInspection = {
+      filename: 'sea.tgz',
+      entries: [
+        { path: 'sea_global_images/flash_all.bat', size: 41, type: 'file' },
+        { path: 'sea_global_images/images/boot.img', size: 3, type: 'file' },
+        { path: 'sea_global_images/images/vbmeta.img', size: 2, type: 'file' },
+        { path: 'sea_global_images/images/super.img', size: 1024 * 1024, type: 'file' }
+      ],
+      scripts: [],
+      totalUncompressedBytes: 1024 * 1024 + 46,
+      inspectedAt: new Date(0).toISOString()
+    }
+    const directory = new MemoryDirectoryHandle()
+
+    const result = await new XiaomiImageExtractor().extractTarStream(
+      chunkedStream(archive, 97),
+      inspection,
+      plan(),
+      directory
+    )
+
+    expect([...result.files.keys()]).toEqual(['images/boot.img', 'images/vbmeta.img'])
+    expect(await result.files.get('images/boot.img')?.arrayBuffer()).toEqual(
+      new Uint8Array([1, 2, 3]).buffer
+    )
+    expect(directory.directories.get('images')?.files.has('super.img')).toBe(false)
+  })
+})

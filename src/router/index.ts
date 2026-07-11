@@ -1,5 +1,5 @@
-import type { RouteLocationNormalized, RouteLocationNormalizedLoaded } from 'vue-router'
-import { createRouter, createWebHistory } from 'vue-router'
+import type { RouteLocationNormalized } from 'vue-router'
+import { createRouter, createWebHashHistory } from 'vue-router'
 
 import DeviceView from '../views/DeviceView.vue'
 import ErrorView from '../views/ErrorView.vue'
@@ -8,11 +8,21 @@ import SideBar from '../components/sidebar/SideBar.vue'
 import { useUiStore } from '@/stores/ui.ts'
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHashHistory(import.meta.env.BASE_URL),
   routes: [
+    {
+      path: '/xiaomi/roms',
+      name: 'xiaomi_rom_catalog',
+      components: {
+        main: () => import('@/features/xiaomi/catalog/views/XiaomiRomCatalogView.vue')
+      }
+    },
     {
       path: '/',
       name: 'home_view',
+      redirect: {
+        name: 'xiaomi_rom_catalog'
+      },
       components: {
         sidebar: SideBar,
         main: HomeView
@@ -36,7 +46,9 @@ const router = createRouter({
         {
           path: 'flash/:tool(adb|fastboot|odin|amlogic)?',
           name: 'home_flash_tools',
-          component: () => import('@/components/flash-tools-tab/FlashToolsTab.vue')
+          redirect: {
+            name: 'xiaomi_rom_catalog'
+          }
         }
       ]
     },
@@ -119,19 +131,8 @@ const router = createRouter({
   ]
 })
 
-router.beforeEach(async (to: RouteLocationNormalized, from: RouteLocationNormalizedLoaded) => {
+router.beforeEach((to: RouteLocationNormalized) => {
   if (to.name !== 'error') useUiStore().setError(undefined)
-
-  if (to.path === '/') {
-    const isMobile = window.matchMedia('(max-width: 1024px)').matches
-    if (isMobile) {
-      await router.push('/devices')
-    } else {
-      await router.push('/changes')
-    }
-  } else if (to.path === '/flash' || to.path === '/flash/') {
-    await router.push(to.name === from.name ? from.fullPath : '/flash/fastboot')
-  }
 })
 
 export default router
