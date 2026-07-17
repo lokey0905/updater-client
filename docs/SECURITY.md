@@ -9,9 +9,13 @@ VITE_ENABLE_EXPERIMENTAL_FLASHING=false
 VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
 VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
 VITE_ENABLE_MIFLASH_COMPATIBILITY=false
+VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING=false
+VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS=false
+VITE_ENABLE_BOOTLOADER_STATE_CHANGES=false
+VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS=false
 ```
 
-四個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、計算雜湊、掃描 archive 及預覽 FlashPlan。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 預設關閉，只控制 `reference-unavailable` 的人工授權。`VITE_ENABLE_MIFLASH_COMPATIBILITY` 啟用 canonical BAT 的 permissive parser；它不會略過 checksum、archive、product、Bootloader、anti-rollback、缺檔或 transport hard block。
+所有旗標都只接受精確字串 `true`，不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。Physical flags 是累加式 capability：一般實體寫入需要 experimental 與 physical 同時開啟；erase／format／wipe、Bootloader state change 與 EDL/mode transition 還需要各自旗標。UI 隱藏不是安全邊界，readiness service 與 executor 會在送出每個 operation 前再次檢查。
 
 唯讀診斷透過 `ReadonlyFastbootProbe` facade 限制能力，Vue component 與 Pinia store 不持有完整 Fastboot transport。允許的方法只有 connect、disconnect、isConnected 與 getVariable；匯出使用固定欄位 allowlist，不包含 USB serial、USB device object 或本機路徑。
 
@@ -90,6 +94,12 @@ Parser 只接受 HTTPS、無 username/password、basename 與 TGZ filename 相�
 - 沒有任意 Fastboot console 或 raw command 輸入框。
 
 ## 執行、錯誤與重新鎖定
+
+Physical dry-run 只允許 getvar，依序完成 product、unlocked、anti、CRC、slot、fastbootd mode、image extraction、partition resolution 與 immutable plan hash。Dry-run 不會送出 flash、erase、format、wipe、set_active、OEM state change 或 reboot。
+
+實體 executor 只接受 immutable `PhysicalResolvedFastbootPlan`；UI 無法傳入任意 command。每個 operation 必須等到 OKAY 才進入下一項，不自動重試 write operation。FAIL、timeout、disconnect 或 protocol error 會停止所有後續 operation，且不自動 reboot。取消只設定 `cancel-requested`；已送出的 operation 會等待回覆後停止，工具不會宣稱可安全中斷裝置端 data phase。
+
+`format`、`-w`、lock、unlock、critical state change 與 EDL 雖可解析及顯示，但尚未完成實體語義驗證，production capability 預設關閉。Fixture 與 mock 通過不等同實體裝置驗證。
 
 - Operations 依腳本順序逐筆執行，上一筆成功後才進入下一筆。
 - 任一 operation 失敗立即停止，不執行後續 flash、lock 或自動 reboot。

@@ -67,6 +67,10 @@ VITE_ENABLE_EXPERIMENTAL_FLASHING=false
 VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
 VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
 VITE_ENABLE_MIFLASH_COMPATIBILITY=false
+VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING=false
+VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS=false
+VITE_ENABLE_BOOTLOADER_STATE_CHANGES=false
+VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS=false
 VITE_BASE_PATH=/
 ```
 
@@ -75,6 +79,12 @@ VITE_BASE_PATH=/
 - `VITE_ENABLE_EXPERIMENTAL_FLASHING=true`：顯示「實驗性 Fastboot 刷寫」，仍必須通過既有 product、unlocked、MD5、檔案與計畫 preflight。
 - `VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=true`：只對 `reference-unavailable` 開放三重確認與 codename 輸入；不會覆寫 checksum mismatch、來源、大小、TGZ、腳本、image、product、解鎖或 anti-rollback 阻擋，也永遠禁止 lock。
 - `VITE_ENABLE_MIFLASH_COMPATIBILITY=true`：BAT 為唯一 canonical source，採 permissive parser + constrained executor。所有純字面 OEM／Fastboot 裝置命令可進入預覽與風險確認；動態參數、會改變裝置操作的未解析控制流程、必要主機執行、缺檔或 preflight 失敗仍是 hard block。
+- `VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING=true`：與 `VITE_ENABLE_EXPERIMENTAL_FLASHING=true` 同時開啟時，允許一般 image flash、set_active、reboot 及經確認的 literal OEM；service 與 executor 都會再次檢查。
+- `VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS=true`：額外允許 erase、format、`-w` 與 userdata／metadata 覆寫，仍需 destructive confirmation。
+- `VITE_ENABLE_BOOTLOADER_STATE_CHANGES=true`：額外允許 lock／unlock／critical lock state change，仍需獨立二次確認。
+- `VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS=true`：額外允許 EDL 等特殊模式切換，仍需獨立確認。
+
+實體 Fastboot 刷寫尚未完成裝置矩陣驗證。Fixture、mock、type-check 與 production build 通過不代表任何實體分區已驗證安全。工具不會啟動主機端 `fastboot.exe`、`adb.exe`、cmd、PowerShell 或 archive 內腳本；所有裝置寫入只能經由動態載入的 fastboot.js／WebUSB adapter，且不提供任意 Fastboot console。
 
 本機唯讀實機測試建議使用：
 

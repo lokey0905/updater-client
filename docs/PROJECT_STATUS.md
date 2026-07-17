@@ -98,6 +98,11 @@ names.yml
 
 ## 尚未完成與已知限制
 
+- 已完成 physical readiness report、只讀 dry-run workflow、FlashImageSource、統一 partition resolver、feature-gated executor、cancel-requested、reconnect product/hash 驗證與 mock 測試。
+- Production 的 physical、destructive、Bootloader state change 與 mode transition capability 預設全部關閉。
+- 尚未對實體裝置執行 partition write；OPAL 與 Cepheus 目前僅為 fixture／mock dry-run 結果。
+- `format`、`-w`、lock、unlock、critical state change 與 EDL 仍需依人工驗證計畫逐階段測試。
+
 - 尚未以實體裝置驗證完整 Fastboot 流程；目前執行測試使用 mock transport。
 - Fastboot 唯讀診斷已具備 mock 回歸與去識別匯出，但本分支尚未取得實體裝置測試結果。
 - `format`、`fastboot -w`、不同 bootloader 的回應格式、超大型 sparse image 與 fastbootd reconnect 需要受控實機測試。

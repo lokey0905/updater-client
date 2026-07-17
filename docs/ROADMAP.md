@@ -23,10 +23,14 @@
 - 動態 import fastboot.js，讀取 product、unlocked、secure、slot、anti、is-userspace 與 max-download-size。
 - 第二次單趟串流提取、mock transport、依序執行、失敗停止、進度與去識別 log。
 - 將 bootloader lock 延後到 product 重查、codename 輸入與第二次明確確認之後。
+- Physical readiness report 與只讀 dry-run：裝置 preflight、CRC resolve、image extraction、partition resolution、immutable plan hash。
+- 四層 runtime capability gate、序列 executor、cancel-requested、fastbootd reconnect product/hash revalidation。
+- OPAL 與 Cepheus fixture 可建立 physical dry-run plan；尚未代表實體刷寫成功。
 
-## 下一階段 — 實體 Fastboot 測試與 WebADB
+## 下一階段 — 分階段實體 Fastboot 驗證與 WebADB
 
 - 先以受控測試裝置驗證 bootloader/fastbootd reconnect 與各廠牌回應差異。
+- 依 `PHYSICAL_FASTBOOT_VALIDATION.md` 從唯讀 diagnostics、dry-run、單一計畫內 operation 開始，不直接測完整 flash_all。
 - 實作 `adb reboot bootloader`／`adb reboot fastboot`，ADB 不參與 partition flash。
 - ADB 使用者操作後才動態 import Yume 套件。
 

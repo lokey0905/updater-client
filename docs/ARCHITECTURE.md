@@ -74,7 +74,7 @@ Directory handle、file handle 與 writable 只存在 runtime service／method s
 
 `src/features/xiaomi/flash-plan/` 採「permissive literal operation extraction + known guard recognizer」，不是 CMD 或 shell interpreter。`flash_all*.bat` 是唯一 canonical execution source；product、anti-rollback 與 CRC 必須通過完整模板 recognizer，已辨識區塊會記錄 source range 並從逐行 unsupported 檢查中消耗。SH 只產生 semantic diff 與警告，不會重排、刪除或取代 BAT operation。純顯示／錯誤訊息與不影響裝置操作的主機行只記錄 warning；動態裝置參數、會改變裝置操作的未解析控制流程、必要主機執行、遺失 image 或缺少 product assertion 才使 `executable=false`。
 
-Preflight 讀取 product、anti 與 crc 後才展開 conditional，建立 frozen `ResolvedFlashPlan` 與穩定 resolution hash。UI 顯示完整最終操作清單並記錄使用者確認的 hash；executor 開始前不會再查詢 crc、重新解析腳本或更動 operation list。所有純字面 OEM 與其他可由 fastboot.js `runCommand()` 表達的命令都轉為 immutable typed operation；adapter 只接受分離後的 namespace、command 與 literal args，沒有任意 raw Fastboot/OEM 輸入 UI。
+Preflight 讀取 product、anti 與 crc 後才展開 conditional，建立 frozen `ResolvedFlashPlan` 與穩定 resolution hash。UI 顯示完整最終操作清單並記錄使用者確認的 hash；實體寫入前會再次讀取裝置狀態與快速驗證檔案 evidence，但只能確認重新解析出的 hash 完全相同，不能改寫已確認的 operation list。executor 本身不查詢 crc、不重新解析腳本，也不更動 operation list。所有純字面 OEM 與其他可由 fastboot.js `runCommand()` 表達的命令都轉為 immutable typed operation；adapter 只接受分離後的 namespace、command 與 literal args，沒有任意 raw Fastboot/OEM 輸入 UI。
 
 `format` 與 `wipe` 保留原始 typed semantics，不互相轉換。Parser 不因其風險永久阻止；它們會連同 erase、unlock、EDL、userdata／metadata wipe 與 critical partition 標記為高風險，只有 `VITE_ENABLE_EXPERIMENTAL_FLASHING=true` 的建置才顯示實體執行 UI，最終確認畫面仍會列出 canonical BAT 的精確順序與效果。
 
@@ -89,6 +89,16 @@ Executor 逐筆等待成功後才進入下一筆，失敗立即停止。`flash_a
 舊 `/flash` 工具含任意命令輸入，與 FlashPlan allowlist 不相容，因此路由只保留相容 redirect，不會載入舊工具 bundle；舊程式碼暫時保留，避免在此階段擴大重構。
 
 實體 Fastboot UI 另受 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 建置旗標控制。預設 `false` 時，FlashPlan preview 仍可使用，但 `XiaomiFlashSessionPanel` 不會掛載，因此沒有可觸發 WebUSB 的操作。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 與 `VITE_ENABLE_MIFLASH_COMPATIBILITY` 是彼此獨立且預設關閉的建置旗標。後者只改變 BAT dialect policy，不會略過 checksum、product、Bootloader、anti-rollback、archive 或 image hard checks。旗標集中在 `src/config/features.ts`，不讀取 query、localStorage 或其他 runtime override。
+
+### Physical readiness、dry-run 與 execution
+
+實體層分為三個邊界：`PhysicalFastbootDryRunService` 只連線與讀取 getvar，接著串流提取 resolved branch 所需 image；`FastbootPartitionResolver` 對 flash、erase、format 共用同一份 slot resolution；`PhysicalFastbootReadinessService` 重新計算 archive、plan、device 與 runtime capability。最後只有 `PhysicalFastbootExecutor` 能接受 immutable physical plan 並呼叫受限 transport API。
+
+映像以 `FlashImageSource` 表示。每個 operation 才開啟對應 Blob，並重新確認 size；不會同時載入所有 image，也不使用完整 TGZ `arrayBuffer()`。暫存來源在取消或 session reset 時清理，原始 TGZ 不會被刪除。
+
+Resolved physical plan 同時保存 canonical script partition 與實際 transport partition。若 `has-slot:<partition>` 為 yes，resolver 必須取得 current-slot；無法取得時 hard block。Explicit `_a`/`_b` 保持 literal。確認畫面與 log 使用同一 resolved partition，SH 不參與 execution order。
+
+fastboot.js 只在使用者操作後動態 import。Image flash 使用 `flashBlob` data phase；沒有任意 raw command UI。Literal OEM／Fastboot operation 來自 canonical BAT 並通過 parser literal validation，再由 private adapter method送出。
 
 ## Fastboot 唯讀診斷
 
