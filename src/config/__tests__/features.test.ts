@@ -24,4 +24,10 @@ describe('feature flags', () => {
     expect(parseBooleanFeatureFlag('false')).toBe(false)
     expect(parseBooleanFeatureFlag('true')).toBe(true)
   })
+
+  it('keeps every physical Fastboot capability opt-in and independently parsed', () => {
+    const values = [undefined, 'false', 'TRUE', '1']
+    expect(values.every((value) => !parseBooleanFeatureFlag(value))).toBe(true)
+    expect(parseBooleanFeatureFlag('true')).toBe(true)
+  })
 })

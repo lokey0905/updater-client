@@ -32,6 +32,12 @@ import {
   type XiaomiLocalTgzVerificationProgress
 } from '../services/XiaomiLocalTgzVerifier'
 import { evaluateRomFlashPolicy } from '../services/romFlashPolicy'
+import {
+  PhysicalFastbootDryRunService,
+  UNVERIFIED_ROM_AUTHORIZATION_REQUIRED
+} from '../services/PhysicalFastbootDryRunService'
+import { PhysicalFastbootExecutor } from '../services/PhysicalFastbootExecutor'
+import { evaluatePhysicalOperationCapability } from '../services/physicalFastbootCapabilities'
 import { sanitizeFlashLogMessage } from '../services/sanitizeFlashLog'
 import type {
   RomFlashPolicyContext,
@@ -42,11 +48,21 @@ import type {
   XiaomiPreflightResult,
   UnverifiedRomAcknowledgements
 } from '../types'
+import type {
+  PhysicalExecutionConfirmations,
+  PhysicalFastbootCapabilities,
+  PhysicalFastbootReadinessReport,
+  PhysicalFlashOperationLog,
+  PhysicalFlashSessionState,
+  PhysicalResolvedFastbootPlan,
+  PhysicalValidationExecutionScope
+} from '../physicalTypes'
 
 function isBootloaderLockOperation(operation: XiaomiResolvedFlashOperation): boolean {
   return (
     operation.type === 'lock-bootloader' ||
-    (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
+    (operation.type === 'fastboot-command' &&
+      (operation.risk === 'bootloader-lock' || operation.risk === 'bootloader-unlock'))
   )
 }
 
@@ -62,6 +78,10 @@ export interface XiaomiFlashSessionDependencies {
   verifier: XiaomiLocalTgzVerifier
   evidenceService?: RomIntegrityEvidenceService
   allowUnverifiedRomOverride: boolean
+  physicalDryRun?: PhysicalFastbootDryRunService
+  physicalExecutor?: PhysicalFastbootExecutor
+  physicalCapabilities?: PhysicalFastbootCapabilities
+  physicalValidationModeEnabled?: boolean
 }
 
 const idleExecutionProgress = (): XiaomiFlashExecutionProgress => ({
@@ -90,6 +110,18 @@ export function createXiaomiFlashSessionStore(
   const evidenceService = markRaw(
     dependencies.evidenceService ?? browserRomIntegrityEvidenceService
   )
+  const physicalDryRunService = markRaw(
+    dependencies.physicalDryRun ?? new PhysicalFastbootDryRunService()
+  )
+  const physicalExecutor = markRaw(dependencies.physicalExecutor ?? new PhysicalFastbootExecutor())
+  const physicalCapabilities = Object.freeze(
+    dependencies.physicalCapabilities ?? {
+      physicalFlashingEnabled: false,
+      destructiveOperationsEnabled: false,
+      bootloaderStateChangesEnabled: false,
+      modeTransitionsEnabled: false
+    }
+  )
 
   return defineStore(storeId, () => {
     const state = ref<XiaomiFlashSessionState>('idle')
@@ -107,6 +139,10 @@ export function createXiaomiFlashSessionStore(
     const preflight = ref<XiaomiPreflightResult | null>(null)
     const execution = ref<XiaomiFlashExecutionProgress>(idleExecutionProgress())
     const logs = ref<XiaomiFlashLogEntry[]>([])
+    const physicalState = ref<PhysicalFlashSessionState>('idle')
+    const physicalReadiness = shallowRef<PhysicalFastbootReadinessReport | null>(null)
+    const physicalResolvedPlan = shallowRef<PhysicalResolvedFastbootPlan | null>(null)
+    const physicalLogs = ref<PhysicalFlashOperationLog[]>([])
     const errorMessage = ref<string | null>(null)
     let activeController: AbortController | null = null
     let elapsedTimer: number | null = null
@@ -114,6 +150,12 @@ export function createXiaomiFlashSessionStore(
     let reconnectReject: ((reason: unknown) => void) | null = null
     let reconnectTarget: 'bootloader' | 'fastboot' | null = null
     let activePolicyContext: RomFlashPolicyContext | null = null
+    let extractionDirectory: XiaomiExtractionDirectoryHandle | null = null
+    let physicalReconnectResolve: (() => void) | null = null
+    let physicalReconnectReject: ((reason: unknown) => void) | null = null
+    let physicalReconnectTimer: number | null = null
+    let physicalReconnectTarget: 'bootloader' | 'fastboot' | null = null
+    let physicalReconnectPlanHash: string | null = null
 
     function setStage(stage: XiaomiFlashSessionState): void {
       if (
@@ -248,9 +290,104 @@ export function createXiaomiFlashSessionStore(
         })
         if (activeController !== controller) return
         runtime.setExtractedFiles(result.files)
+        runtime.setImageSources(result.sources)
         state.value = 'awaiting-device'
       } catch (error: unknown) {
         handleFailure(error, '無法提取 FlashPlan 引用的映像。')
+      } finally {
+        if (activeController === controller) activeController = null
+      }
+    }
+
+    function setPhysicalExtractionDirectory(directory: XiaomiExtractionDirectoryHandle): void {
+      extractionDirectory = markRaw(directory)
+      errorMessage.value = null
+    }
+
+    async function runPhysicalDryRun(
+      inspection: XiaomiPackageInspection,
+      plan: XiaomiFlashPlan
+    ): Promise<void> {
+      const source = runtime.getSourceFile()
+      const evidence = runtime.getIntegrityEvidence()
+      const archiveEvidence = runtime.getArchiveIntegrityEvidence()
+      if (!source || !extractionDirectory) {
+        fail('請先選擇已驗證的 ROM 與映像暫存目錄。')
+        return
+      }
+      if (!archiveEvidence) {
+        fail('Physical dry-run 需要完整的 ROM 分析與 integrity evidence。')
+        return
+      }
+      if (evidence.status === 'trusted-mismatch' || evidence.status === 'not-calculated') {
+        fail('ROM integrity 尚未通過，不能執行 physical dry-run。')
+        return
+      }
+
+      cancelActiveWork()
+      const controller = new AbortController()
+      activeController = controller
+      activePlan.value = plan
+      activeResolvedPlan.value = null
+      physicalResolvedPlan.value = null
+      physicalReadiness.value = null
+      physicalLogs.value = []
+      errorMessage.value = null
+      try {
+        const evidenceValidation = await evidenceService.validate(source, archiveEvidence, {
+          scriptHashes: archiveEvidence.scriptHashes
+        })
+        if (!evidenceValidation.valid) {
+          throw new Error(
+            `ROM integrity evidence 已失效，必須重新完整分析（${evidenceValidation.reason}）。`
+          )
+        }
+        const result = await physicalDryRunService.run(
+          runtime.getTransport(),
+          source,
+          inspection,
+          plan,
+          extractionDirectory,
+          {
+            integrity: evidence,
+            sourceSafetyPassed: sourceSafetyPassed.value,
+            allowUnverifiedRomOverride: dependencies.allowUnverifiedRomOverride,
+            unverifiedRomOverrideAccepted: unverifiedRomOverrideAccepted.value,
+            evidenceReusable: true,
+            fileIdentityValid: true,
+            inventoryValid: plan.missingFiles.length === 0,
+            capabilities: physicalCapabilities,
+            signal: controller.signal,
+            onState(nextState) {
+              if (activeController === controller) physicalState.value = nextState
+            },
+            onExtractionProgress(progress) {
+              if (activeController === controller) extractionProgress.value = progress
+            }
+          }
+        )
+        if (activeController !== controller) return
+        runtime.setExtractedFiles(result.extracted.files)
+        runtime.setImageSources(result.extracted.sources)
+        preflight.value = result.preflight
+        activeResolvedPlan.value = result.preflight.resolvedPlan
+        activePolicyContext = result.preflight.policyContext
+        physicalResolvedPlan.value = result.resolvedPlan
+        physicalReadiness.value = result.readiness
+        physicalState.value = 'ready-for-confirmation'
+        state.value =
+          !result.preflight.policy.allowed && result.preflight.policy.overrideRequired
+            ? 'awaiting-unverified-rom-authorization'
+            : result.readiness.readyForDryRun
+              ? 'plan-ready'
+              : 'failed'
+        if (!result.readiness.readyForDryRun) {
+          errorMessage.value = 'Physical dry-run 尚有阻擋項目。'
+        }
+      } catch (error: unknown) {
+        physicalState.value =
+          error instanceof DOMException && error.name === 'AbortError' ? 'stopped' : 'failed'
+        handleFailure(error, 'Physical Fastboot dry-run 失敗。')
       } finally {
         if (activeController === controller) activeController = null
       }
@@ -310,6 +447,15 @@ export function createXiaomiFlashSessionStore(
         confirmedResolutionHash.value !== plan.resolutionHash
       ) {
         fail('Fastboot 執行前預檢尚未通過。')
+        return
+      }
+      const disabledCapability = plan.operations
+        .map((operation, index) =>
+          evaluatePhysicalOperationCapability(operation, physicalCapabilities, index)
+        )
+        .find((decision) => !decision.allowed)
+      if (disabledCapability) {
+        fail(disabledCapability.warning?.message ?? '實體 Fastboot runtime capability 未啟用。')
         return
       }
       if (
@@ -372,6 +518,199 @@ export function createXiaomiFlashSessionStore(
       }
     }
 
+    async function startPhysicalFlashing(
+      confirmations: PhysicalExecutionConfirmations,
+      scope: PhysicalValidationExecutionScope = { type: 'full-plan' }
+    ): Promise<void> {
+      const plan = physicalResolvedPlan.value
+      const readiness = physicalReadiness.value
+      const parsedPlan = activePlan.value
+      const source = runtime.getSourceFile()
+      const archiveEvidence = runtime.getArchiveIntegrityEvidence()
+      if (
+        !plan ||
+        !readiness ||
+        !parsedPlan ||
+        !source ||
+        !archiveEvidence ||
+        physicalState.value !== 'ready-for-confirmation' ||
+        confirmations.planHash !== plan.planHash
+      ) {
+        fail('Physical ResolvedFlashPlan 尚未完成或 hash 已改變。')
+        return
+      }
+      if (!runtime.getTransport().isConnected()) {
+        fail('Fastboot transport 已中斷，請重新執行 dry-run。')
+        return
+      }
+
+      const controller = new AbortController()
+      activeController = controller
+      physicalState.value = 'preflight'
+      state.value = 'preflight'
+      errorMessage.value = null
+      try {
+        const evidenceValidation = await evidenceService.validate(source, archiveEvidence, {
+          scriptHashes: archiveEvidence.scriptHashes
+        })
+        if (!evidenceValidation.valid) {
+          throw new Error(
+            `ROM integrity evidence 已失效，必須重新完整分析（${evidenceValidation.reason}）。`
+          )
+        }
+        const revalidated = await physicalDryRunService.revalidateExecution(
+          runtime.getTransport(),
+          parsedPlan,
+          plan,
+          runtime.getImageSources(),
+          runtime.getExtractedFiles(),
+          {
+            integrity: archiveEvidence,
+            sourceSafetyPassed: sourceSafetyPassed.value,
+            allowUnverifiedRomOverride: dependencies.allowUnverifiedRomOverride,
+            unverifiedRomOverrideAccepted: unverifiedRomOverrideAccepted.value,
+            evidenceReusable: true,
+            fileIdentityValid: true,
+            inventoryValid: parsedPlan.missingFiles.length === 0,
+            capabilities: physicalCapabilities
+          }
+        )
+        if (activeController !== controller) return
+        preflight.value = revalidated.preflight
+        physicalReadiness.value = revalidated.readiness
+        if (!revalidated.readiness.readyForExecution) {
+          throw new Error(
+            `執行前 readiness 失敗：${[
+              ...revalidated.readiness.plan.blockingIssues,
+              ...revalidated.readiness.plan.executionBlockingIssues
+            ].join('；')}`
+          )
+        }
+        physicalLogs.value = []
+        physicalState.value = 'flashing'
+        state.value = 'flashing'
+        execution.value = {
+          ...idleExecutionProgress(),
+          totalOperations: plan.operations.length,
+          startedAt: new Date().toISOString()
+        }
+        startElapsedTimer()
+        const hasBootloaderStateChanges = plan.operations.some((item) =>
+          isBootloaderLockOperation(item.operation)
+        )
+        const result = await physicalExecutor.execute(runtime.getTransport(), plan, {
+          capabilities: physicalCapabilities,
+          confirmations,
+          imageSources: runtime.getImageSources(),
+          signal: controller.signal,
+          scope:
+            scope.type === 'full-plan' && hasBootloaderStateChanges
+              ? { type: 'before-bootloader-state-change' }
+              : scope,
+          physicalValidationModeEnabled: dependencies.physicalValidationModeEnabled ?? false,
+          onLog(entry) {
+            physicalLogs.value.push(entry)
+          },
+          onOperation(item, index, total) {
+            execution.value.currentOperation = item.operation
+            execution.value.currentOperationIndex = index
+            execution.value.totalOperations = total
+            execution.value.partitionProgress = null
+          },
+          onProgress(progress) {
+            execution.value.partitionProgress = progress
+          },
+          onOperationComplete(completed) {
+            execution.value.completedOperations = completed
+          },
+          onReconnectRequired: waitForPhysicalReconnect
+        })
+        if (activeController !== controller) return
+        if (result.completed) {
+          if (hasBootloaderStateChanges && scope.type === 'full-plan') {
+            physicalState.value = 'ready-for-confirmation'
+            state.value = 'awaiting-lock-confirmation'
+          } else {
+            physicalState.value = 'completed'
+            state.value = 'completed'
+          }
+        } else {
+          physicalState.value = 'stopped'
+          state.value = 'cancelled'
+        }
+      } catch (error: unknown) {
+        physicalState.value = 'failed'
+        handleFailure(error, 'Physical Fastboot operation 失敗，後續操作未執行。')
+      } finally {
+        stopElapsedTimer()
+        if (activeController === controller) activeController = null
+      }
+    }
+
+    function requestPhysicalCancel(): void {
+      if (!physicalExecutor.isRunning()) {
+        activeController?.abort()
+        return
+      }
+      physicalState.value = 'cancel-requested'
+      physicalExecutor.requestCancel()
+    }
+
+    function waitForPhysicalReconnect(
+      target: 'bootloader' | 'fastboot',
+      expectedPlanHash: string
+    ): Promise<void> {
+      physicalState.value = 'reconnecting'
+      state.value = 'waiting-reconnect'
+      physicalReconnectTarget = target
+      physicalReconnectPlanHash = expectedPlanHash
+      if (physicalReconnectTimer !== null) window.clearTimeout(physicalReconnectTimer)
+      return new Promise((resolve, reject) => {
+        physicalReconnectResolve = resolve
+        physicalReconnectReject = reject
+        physicalReconnectTimer = window.setTimeout(() => {
+          clearPhysicalReconnect()
+          reject(new Error('Fastboot reconnect 逾時，後續 operation 已停止。'))
+        }, 120_000)
+      })
+    }
+
+    async function reconnectPhysicalDevice(): Promise<void> {
+      const plan = physicalResolvedPlan.value
+      if (physicalState.value !== 'reconnecting' || !physicalReconnectResolve || !plan) return
+      try {
+        if (physicalReconnectPlanHash !== plan.planHash) {
+          throw new Error('Reconnect 前後 ResolvedFlashPlan hash 不一致。')
+        }
+        await runtime.getTransport().disconnect()
+        // Must remain a direct consequence of the user's reconnect button gesture.
+        await runtime.getTransport().connect()
+        const product = await runtime.getTransport().getVariable('product')
+        const expected = preflight.value?.identity.variables.product?.trim().toLowerCase()
+        if (!product || !expected || product.trim().toLowerCase() !== expected) {
+          throw new Error('重新連線的裝置 product 與原 session 不符。')
+        }
+        if (physicalReconnectTarget === 'fastboot') {
+          const userspace = await runtime.getTransport().getVariable('is-userspace')
+          if (!['1', 'yes', 'true'].includes(userspace?.trim().toLowerCase() ?? '')) {
+            throw new Error('重新連線的裝置尚未進入 fastbootd。')
+          }
+        }
+        if (physicalReconnectPlanHash !== physicalResolvedPlan.value?.planHash) {
+          throw new Error('Reconnect 後 ResolvedFlashPlan hash 已改變。')
+        }
+        const resolve = physicalReconnectResolve
+        clearPhysicalReconnect()
+        physicalState.value = 'flashing'
+        state.value = 'flashing'
+        resolve()
+      } catch (error: unknown) {
+        const reject = physicalReconnectReject
+        clearPhysicalReconnect()
+        reject?.(error)
+      }
+    }
+
     async function reconnectDevice(): Promise<void> {
       if (state.value !== 'waiting-reconnect' || !reconnectResolve) return
       try {
@@ -408,6 +747,7 @@ export function createXiaomiFlashSessionStore(
       explicitlyConfirmed: boolean
     ): Promise<void> {
       const plan = activeResolvedPlan.value
+      const physicalPlan = physicalResolvedPlan.value
       if (
         state.value !== 'awaiting-lock-confirmation' ||
         !plan ||
@@ -436,6 +776,35 @@ export function createXiaomiFlashSessionStore(
           )
         ) {
           throw new Error('重新鎖定前的 product 再次檢查未通過。')
+        }
+        if (physicalPlan) {
+          if (physicalPlan.baseResolvedPlanHash !== plan.resolutionHash) {
+            throw new Error('Bootloader 二次確認前的 plan hash 已改變。')
+          }
+          physicalState.value = 'flashing'
+          state.value = 'flashing'
+          const result = await physicalExecutor.execute(runtime.getTransport(), physicalPlan, {
+            capabilities: physicalCapabilities,
+            confirmations: {
+              planHash: physicalPlan.planHash,
+              primaryConfirmed: true,
+              destructiveConfirmed: true,
+              bootloaderStateChangeConfirmed: true,
+              modeTransitionConfirmed: false,
+              vendorCommandsConfirmed: true
+            },
+            imageSources: runtime.getImageSources(),
+            scope: { type: 'bootloader-state-change-phase' },
+            onLog(entry) {
+              physicalLogs.value.push(entry)
+            },
+            onReconnectRequired: waitForPhysicalReconnect
+          })
+          if (!result.completed) throw new Error('Bootloader state change 已取消。')
+          physicalState.value = 'completed'
+          state.value = 'completed'
+          errorMessage.value = null
+          return
         }
         for (const lock of locks) {
           await executor.executeLock(
@@ -487,6 +856,20 @@ export function createXiaomiFlashSessionStore(
       unverifiedRomOverrideAccepted.value = true
       acknowledgementTimestamp.value = new Date().toISOString()
       preflight.value = { ...currentPreflight, passed: true, policy }
+      if (physicalReadiness.value) {
+        const executionBlockingIssues = physicalReadiness.value.plan.executionBlockingIssues.filter(
+          (issue) => issue !== UNVERIFIED_ROM_AUTHORIZATION_REQUIRED
+        )
+        physicalReadiness.value = {
+          ...physicalReadiness.value,
+          readyForExecution:
+            physicalReadiness.value.readyForDryRun && executionBlockingIssues.length === 0,
+          plan: {
+            ...physicalReadiness.value.plan,
+            executionBlockingIssues
+          }
+        }
+      }
       errorMessage.value = null
       state.value = 'plan-ready'
     }
@@ -506,11 +889,16 @@ export function createXiaomiFlashSessionStore(
     }
 
     function cancel(): void {
+      if (physicalExecutor.isRunning()) {
+        requestPhysicalCancel()
+        return
+      }
       activeController?.abort()
       activeController = null
       reconnectReject?.(createAbortError())
       clearReconnect()
       stopElapsedTimer()
+      clearPhysicalReconnect()
       if (!['idle', 'completed'].includes(state.value)) state.value = 'cancelled'
     }
 
@@ -528,6 +916,11 @@ export function createXiaomiFlashSessionStore(
       activeResolvedPlan.value = null
       confirmedResolutionHash.value = null
       vendorCommandConfirmed.value = false
+      physicalState.value = 'idle'
+      physicalReadiness.value = null
+      physicalResolvedPlan.value = null
+      physicalLogs.value = []
+      extractionDirectory = null
       resetResults()
     }
 
@@ -552,10 +945,12 @@ export function createXiaomiFlashSessionStore(
         codename: codename.value,
         canonicalScript: activeResolvedPlan.value?.canonicalScript ?? null,
         resolvedPlanHash: activeResolvedPlan.value?.resolutionHash ?? null,
+        physicalResolvedPlanHash: physicalResolvedPlan.value?.planHash ?? null,
         vendorCommandConfirmed: vendorCommandConfirmed.value,
         ...integrityMetadata,
         ...(includeProduct ? { product: preflight.value?.identity.variables.product ?? null } : {}),
-        logs: sanitizedLogs
+        logs: sanitizedLogs,
+        physicalLogs: physicalLogs.value.map((entry) => ({ ...entry }))
       }
       return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     }
@@ -592,11 +987,22 @@ export function createXiaomiFlashSessionStore(
       reconnectTarget = null
     }
 
+    function clearPhysicalReconnect(): void {
+      if (physicalReconnectTimer !== null) window.clearTimeout(physicalReconnectTimer)
+      physicalReconnectTimer = null
+      physicalReconnectResolve = null
+      physicalReconnectReject = null
+      physicalReconnectTarget = null
+      physicalReconnectPlanHash = null
+    }
+
     function cancelActiveWork(): void {
       activeController?.abort()
       activeController = null
       reconnectReject?.(createAbortError())
       clearReconnect()
+      physicalReconnectReject?.(createAbortError())
+      clearPhysicalReconnect()
       stopElapsedTimer()
     }
 
@@ -612,6 +1018,10 @@ export function createXiaomiFlashSessionStore(
       activeResolvedPlan.value = null
       confirmedResolutionHash.value = null
       vendorCommandConfirmed.value = false
+      physicalState.value = 'idle'
+      physicalReadiness.value = null
+      physicalResolvedPlan.value = null
+      physicalLogs.value = []
     }
 
     function fail(message: string): void {
@@ -649,14 +1059,23 @@ export function createXiaomiFlashSessionStore(
       execution,
       logs,
       errorMessage,
+      physicalState,
+      physicalReadiness,
+      physicalResolvedPlan,
+      physicalLogs,
       setStage,
       verifyPackage,
       useIntegrityEvidence,
       extractImages,
+      setPhysicalExtractionDirectory,
+      runPhysicalDryRun,
       connectAndPreflight,
       authorizeUnverifiedRom,
       confirmResolvedPlan,
       startFlashing,
+      startPhysicalFlashing,
+      requestPhysicalCancel,
+      reconnectPhysicalDevice,
       reconnectDevice,
       confirmBootloaderLock,
       cancel,
@@ -675,5 +1094,18 @@ export const useXiaomiFlashSessionStore = createXiaomiFlashSessionStore({
   executor: new XiaomiFlashExecutor(),
   extractor: new XiaomiImageExtractor(),
   verifier: new XiaomiLocalTgzVerifier(),
-  allowUnverifiedRomOverride: featureFlags.allowUnverifiedRomOverride
+  allowUnverifiedRomOverride: featureFlags.allowUnverifiedRomOverride,
+  physicalDryRun: new PhysicalFastbootDryRunService(),
+  physicalExecutor: new PhysicalFastbootExecutor(),
+  physicalCapabilities: {
+    physicalFlashingEnabled:
+      featureFlags.experimentalFlashing && featureFlags.physicalFastbootFlashing,
+    destructiveOperationsEnabled: featureFlags.destructiveFastbootOperations,
+    bootloaderStateChangesEnabled: featureFlags.bootloaderStateChanges,
+    modeTransitionsEnabled: featureFlags.fastbootModeTransitions
+  },
+  physicalValidationModeEnabled:
+    import.meta.env.DEV &&
+    featureFlags.experimentalFlashing &&
+    featureFlags.physicalFastbootFlashing
 })

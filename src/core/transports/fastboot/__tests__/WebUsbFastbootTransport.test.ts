@@ -130,6 +130,9 @@ describe('WebUsbFastbootTransport', () => {
       fraction: 1,
       percent: 100
     })
+    const device = FakeFastbootDevice.instances[0]
+    expect(device?.flashed[0]).toMatchObject({ partition: 'boot_a', slot: undefined })
+    expect(device?.flashed[0]?.blob).toBeInstanceOf(Blob)
   })
 
   it('rejects command injection through adapter arguments', async () => {

@@ -9,12 +9,20 @@ import {
   type XiaomiExtractionDirectoryHandle
 } from '../../package/services/XiaomiImageExtractor'
 import type { XiaomiPackageInspection } from '../../package/types'
+import { ExtractedFileFlashImageSource } from '../../package/services/FlashImageSource'
 import { XiaomiFastbootPreflightService } from '../services/XiaomiFastbootPreflightService'
 import { XiaomiFlashExecutor } from '../services/XiaomiFlashExecutor'
 import { XiaomiFlashRuntimeSession } from '../services/XiaomiFlashRuntimeSession'
 import { XiaomiLocalTgzVerifier } from '../services/XiaomiLocalTgzVerifier'
 import { createXiaomiFlashSessionStore } from '../stores/xiaomiFlashSession'
 import { MockFastbootTransport } from './mockFastbootTransport'
+
+const testPhysicalCapabilities = {
+  physicalFlashingEnabled: true,
+  destructiveOperationsEnabled: true,
+  bootloaderStateChangesEnabled: true,
+  modeTransitionsEnabled: true
+} as const
 
 class FakeVerifier extends XiaomiLocalTgzVerifier {
   override verify(_file: File, expectedMd5: string | null): Promise<RomIntegrityEvidence> {
@@ -31,9 +39,18 @@ class FakeVerifier extends XiaomiLocalTgzVerifier {
 
 class FakeExtractor extends XiaomiImageExtractor {
   override extract() {
+    const file = new File([], 'boot.img')
+    const source = new ExtractedFileFlashImageSource({
+      archivePath: 'images/boot.img',
+      filename: file.name,
+      size: file.size,
+      getFile: () => Promise.resolve(file)
+    })
     return Promise.resolve({
-      files: new Map([['images/boot.img', new File([], 'boot.img')]]),
-      extractedAt: new Date(0).toISOString()
+      files: new Map([['images/boot.img', file]]),
+      sources: new Map([['images/boot.img', source]]),
+      extractedAt: new Date(0).toISOString(),
+      cleanup: () => Promise.resolve()
     })
   }
 }
@@ -139,7 +156,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-lock-test'
     )
@@ -182,7 +200,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-failure-test'
     )
@@ -216,7 +235,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-unverified-authorization'
     )
@@ -270,7 +290,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-unverified-log'
     )
@@ -319,7 +340,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-oem-blocked'
     )
@@ -349,7 +371,8 @@ describe('xiaomiFlashSession store', () => {
         executor: new XiaomiFlashExecutor(),
         extractor: new FakeExtractor(),
         verifier: new FakeVerifier(),
-        allowUnverifiedRomOverride: true
+        allowUnverifiedRomOverride: true,
+        physicalCapabilities: testPhysicalCapabilities
       },
       'flash-session-oem-allowed'
     )

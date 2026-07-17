@@ -5,6 +5,7 @@ export const FASTBOOT_PREFLIGHT_VARIABLES = [
   'unlocked',
   'secure',
   'current-slot',
+  'slot-count',
   'anti',
   'crc',
   'is-userspace',

@@ -3,10 +3,12 @@ import { storeToRefs } from 'pinia'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import type { RomArchiveIntegrityEvidence } from '@/core/download/RomIntegrityEvidenceService'
+import { featureFlags } from '@/config/features'
 
 import type { XiaomiFlashOperation, XiaomiFlashPlan } from '../../flash-plan/types'
 import type { XiaomiExtractionDirectoryHandle } from '../../package/services/XiaomiImageExtractor'
 import type { XiaomiPackageInspection } from '../../package/types'
+import type { PhysicalValidationExecutionScope } from '../physicalTypes'
 import { useXiaomiFlashSessionStore } from '../stores/xiaomiFlashSession'
 
 interface WindowWithDirectoryPicker extends Window {
@@ -36,6 +38,10 @@ const {
   activeResolvedPlan,
   execution,
   logs,
+  physicalState,
+  physicalReadiness,
+  physicalResolvedPlan,
+  physicalLogs,
   errorMessage
 } = storeToRefs(store)
 const startConfirmed = ref(false)
@@ -46,11 +52,41 @@ const acceptsDeviceRiskAndNoRelock = ref(false)
 const lockCodename = ref('')
 const lockConfirmed = ref(false)
 const vendorCommandConfirmed = ref(false)
+const destructiveConfirmed = ref(false)
+const modeTransitionConfirmed = ref(false)
+const physicalDirectorySelected = ref(false)
+const validationScope = ref<'full-plan' | 'stop-before' | 'single-operation'>('full-plan')
+const validationOperationIndex = ref(0)
 const localError = ref<string | null>(null)
+let wakeLock: { release(): Promise<void> } | null = null
+
+const physicalExecutionEnabled =
+  featureFlags.experimentalFlashing && featureFlags.physicalFastbootFlashing
+const physicalValidationModeEnabled = import.meta.env.DEV && physicalExecutionEnabled
 
 const canCancel = computed(() =>
   ['inspecting', 'extracting', 'flashing', 'waiting-reconnect'].includes(state.value)
 )
+const physicalIsBusy = computed(() =>
+  [
+    'connecting',
+    'preflight',
+    'resolving-plan',
+    'extracting-images',
+    'flashing',
+    'reconnecting',
+    'cancel-requested'
+  ].includes(physicalState.value)
+)
+const overallProgressPercent = computed(() => {
+  if (execution.value.totalOperations <= 0) return 0
+  const currentFraction = execution.value.partitionProgress?.fraction ?? 0
+  return Math.min(
+    100,
+    ((execution.value.completedOperations + currentFraction) / execution.value.totalOperations) *
+      100
+  )
+})
 const highRiskOperations = computed(
   () =>
     activeResolvedPlan.value?.operations.filter(
@@ -58,6 +94,51 @@ const highRiskOperations = computed(
         operation.type === 'fastboot-command' && operation.risk !== 'read-only'
     ) ?? []
 )
+const physicalOperations = computed(() => physicalResolvedPlan.value?.operations ?? [])
+const hasDestructiveOperations = computed(() =>
+  physicalOperations.value.some(
+    ({ operation }) =>
+      ['erase', 'format', 'wipe'].includes(operation.type) ||
+      (operation.type === 'flash' &&
+        ['userdata', 'metadata'].includes(operation.partition.toLowerCase()))
+  )
+)
+const hasBootloaderStateChanges = computed(() =>
+  physicalOperations.value.some(
+    ({ operation }) =>
+      operation.type === 'lock-bootloader' ||
+      (operation.type === 'fastboot-command' &&
+        ['bootloader-lock', 'bootloader-unlock'].includes(operation.risk))
+  )
+)
+const hasModeTransitions = computed(() =>
+  physicalOperations.value.some(
+    ({ operation }) => operation.type === 'fastboot-command' && operation.risk === 'mode-transition'
+  )
+)
+const physicalPlanSummary = computed(() => {
+  const operations = physicalOperations.value.map((item) => item.operation)
+  return {
+    flashCount: operations.filter((operation) => operation.type === 'flash').length,
+    eraseCount: operations.filter((operation) => operation.type === 'erase').length,
+    formatCount: operations.filter((operation) => operation.type === 'format').length,
+    literalCommandCount: operations.filter((operation) => operation.type === 'fastboot-command')
+      .length,
+    rebootCount: operations.filter((operation) => operation.type === 'reboot').length,
+    setActiveCount: operations.filter((operation) => operation.type === 'set-active').length,
+    userdataEffect:
+      props.plan.effects.wipesUserdata ||
+      operations.some(
+        (operation) => 'partition' in operation && operation.partition.toLowerCase() === 'userdata'
+      ),
+    metadataEffect:
+      props.plan.effects.wipesMetadata ||
+      operations.some(
+        (operation) => 'partition' in operation && operation.partition.toLowerCase() === 'metadata'
+      ),
+    bootChainEffect: props.plan.effects.flashesCriticalPartitions
+  }
+})
 
 function operationLabel(operation: XiaomiFlashOperation | null): string {
   if (!operation) return '尚未開始'
@@ -67,6 +148,16 @@ function operationLabel(operation: XiaomiFlashOperation | null): string {
     return operation.rawCommand
   }
   return operation.type
+}
+
+function operationSourceLabel(operation: XiaomiFlashOperation): string {
+  if (operation.type === 'fastboot-command') {
+    return `${operation.sourceScript}:${operation.sourceLine}`
+  }
+  if ('source' in operation && operation.source) {
+    return `${operation.source.sourceScript}:${operation.source.sourceLineStart}`
+  }
+  return `${physicalResolvedPlan.value?.canonicalScript ?? props.plan.sourceScript}:unknown`
 }
 
 function formatElapsed(milliseconds: number): string {
@@ -108,10 +199,26 @@ function authorizeUnverifiedRom(): void {
 }
 
 function startFlashing(): void {
-  const resolved = activeResolvedPlan.value
-  if (!resolved) return
-  store.confirmResolvedPlan(resolved.resolutionHash, vendorCommandConfirmed.value)
-  void store.startFlashing()
+  const plan = physicalResolvedPlan.value
+  if (!plan) return
+  let scope: PhysicalValidationExecutionScope = { type: 'full-plan' }
+  if (physicalValidationModeEnabled && validationScope.value !== 'full-plan') {
+    scope = {
+      type: validationScope.value,
+      operationIndex: validationOperationIndex.value
+    }
+  }
+  void store.startPhysicalFlashing(
+    {
+      planHash: plan.planHash,
+      primaryConfirmed: startConfirmed.value,
+      destructiveConfirmed: destructiveConfirmed.value,
+      bootloaderStateChangeConfirmed: false,
+      modeTransitionConfirmed: modeTransitionConfirmed.value,
+      vendorCommandsConfirmed: vendorCommandConfirmed.value
+    },
+    scope
+  )
 }
 
 async function chooseDirectoryAndExtract(): Promise<void> {
@@ -123,7 +230,8 @@ async function chooseDirectoryAndExtract(): Promise<void> {
   }
   try {
     const directory = await picker.call(window)
-    await store.extractImages(props.inspection, props.plan, directory)
+    store.setPhysicalExtractionDirectory(directory)
+    physicalDirectorySelected.value = true
   } catch (error: unknown) {
     if (!(error instanceof DOMException && error.name === 'AbortError')) {
       localError.value = error instanceof Error ? error.message : '無法開啟暫存目錄。'
@@ -131,8 +239,47 @@ async function chooseDirectoryAndExtract(): Promise<void> {
   }
 }
 
+function runPhysicalDryRun(): void {
+  void store.runPhysicalDryRun(props.inspection, props.plan)
+}
+
+function requestCancel(): void {
+  if (physicalExecutorActive()) store.requestPhysicalCancel()
+  else store.cancel()
+}
+
+function physicalExecutorActive(): boolean {
+  return ['flashing', 'reconnecting', 'cancel-requested'].includes(physicalState.value)
+}
+
+function reconnect(): void {
+  if (physicalState.value === 'reconnecting') void store.reconnectPhysicalDevice()
+  else void store.reconnectDevice()
+}
+
+function beforeUnload(event: BeforeUnloadEvent): void {
+  if (!physicalExecutorActive()) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+async function updateWakeLock(active: boolean): Promise<void> {
+  if (!active) {
+    await wakeLock?.release().catch(() => undefined)
+    wakeLock = null
+    return
+  }
+  const manager = (
+    navigator as Navigator & {
+      wakeLock?: { request(type: 'screen'): Promise<{ release(): Promise<void> }> }
+    }
+  ).wakeLock
+  if (!manager || wakeLock) return
+  wakeLock = await manager.request('screen').catch(() => null)
+}
+
 function exportLogs(): void {
-  const url = URL.createObjectURL(store.exportLogs(false))
+  const url = URL.createObjectURL(store.exportLogs(true))
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = `xiaomi-fastboot-${props.codename}-${new Date().toISOString()}.json`
@@ -158,6 +305,11 @@ watch(
     lockCodename.value = ''
     lockConfirmed.value = false
     vendorCommandConfirmed.value = false
+    destructiveConfirmed.value = false
+    modeTransitionConfirmed.value = false
+    validationScope.value = 'full-plan'
+    validationOperationIndex.value = 0
+    physicalDirectorySelected.value = false
     localError.value = null
     store.reset()
     const accepted = await store.useIntegrityEvidence(
@@ -172,7 +324,22 @@ watch(
   { immediate: true }
 )
 
-onBeforeUnmount(() => store.reset())
+watch(
+  physicalState,
+  (nextState) => {
+    const active = ['flashing', 'reconnecting', 'cancel-requested'].includes(nextState)
+    if (active) window.addEventListener('beforeunload', beforeUnload)
+    else window.removeEventListener('beforeunload', beforeUnload)
+    void updateWakeLock(active)
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', beforeUnload)
+  void updateWakeLock(false)
+  store.reset()
+})
 </script>
 
 <template>
@@ -196,7 +363,7 @@ onBeforeUnmount(() => store.reset())
         </p>
       </div>
       <button
-        v-if="logs.length > 0"
+        v-if="logs.length > 0 || physicalLogs.length > 0"
         class="rounded-xl border border-black/15 px-4 py-2 text-sm dark:border-white/20"
         type="button"
         @click="exportLogs"
@@ -222,25 +389,25 @@ onBeforeUnmount(() => store.reset())
       </button>
       <button
         class="rounded-xl border border-black/15 px-5 py-2.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/20"
-        :disabled="state !== 'downloaded'"
+        :disabled="state !== 'downloaded' || physicalIsBusy"
         type="button"
         @click="chooseDirectoryAndExtract"
       >
-        2. 選擇暫存目錄並提取
+        2. 選擇映像暫存目錄
       </button>
       <button
         class="rounded-xl border border-black/15 px-5 py-2.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/20"
-        :disabled="state !== 'awaiting-device'"
+        :disabled="!physicalDirectorySelected || state !== 'downloaded' || physicalIsBusy"
         type="button"
-        @click="store.connectAndPreflight"
+        @click="runPhysicalDryRun"
       >
-        3. 連接 Fastboot 裝置並預檢
+        3. 執行實體預檢與 Dry-run
       </button>
       <button
-        v-if="canCancel"
+        v-if="canCancel || physicalIsBusy"
         class="rounded-xl px-4 py-2.5 text-sm text-red-700 underline dark:text-red-300"
         type="button"
-        @click="store.cancel"
+        @click="requestCancel"
       >
         取消後續操作
       </button>
@@ -278,12 +445,42 @@ onBeforeUnmount(() => store.reset())
       </p>
     </div>
     <div
-      v-if="state === 'extracting' && extractionProgress"
+      v-if="(state === 'extracting' || physicalState === 'extracting-images') && extractionProgress"
       class="mt-4 text-sm"
       aria-live="polite"
     >
       已提取 {{ extractionProgress.filesExtracted }} / {{ extractionProgress.totalFiles }}：
       <span class="font-mono">{{ extractionProgress.currentPath ?? '準備中' }}</span>
+    </div>
+
+    <div
+      v-if="physicalReadiness"
+      class="mt-6 rounded-2xl border border-black/10 p-5 dark:border-white/10"
+    >
+      <h3 class="font-semibold">Physical Fastboot readiness</h3>
+      <div class="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <p>Dry-run：{{ physicalReadiness.readyForDryRun ? '通過' : '阻擋' }}</p>
+        <p>實體執行：{{ physicalReadiness.readyForExecution ? '可用' : '未開放' }}</p>
+        <p>Product：{{ physicalReadiness.device.product ?? 'unknown' }}</p>
+        <p>Slot：{{ physicalReadiness.device.currentSlot ?? 'unknown' }}</p>
+      </div>
+      <p class="mt-3 text-xs break-all text-black/60 dark:text-white/60">
+        Physical plan hash：{{ physicalReadiness.plan.resolvedPlanHash ?? '尚未建立' }}
+      </p>
+      <ul
+        v-if="physicalReadiness.plan.blockingIssues.length"
+        class="mt-3 space-y-1 text-sm text-red-700 dark:text-red-300"
+      >
+        <li v-for="issue in physicalReadiness.plan.blockingIssues" :key="issue">• {{ issue }}</li>
+      </ul>
+      <ul
+        v-if="physicalReadiness.plan.executionBlockingIssues.length"
+        class="mt-3 space-y-1 text-sm text-amber-800 dark:text-amber-200"
+      >
+        <li v-for="issue in physicalReadiness.plan.executionBlockingIssues" :key="issue">
+          • {{ issue }}
+        </li>
+      </ul>
     </div>
 
     <div v-if="preflight" class="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/10">
@@ -381,28 +578,89 @@ onBeforeUnmount(() => store.reset())
     </div>
 
     <div
-      v-if="state === 'plan-ready' && activeResolvedPlan"
+      v-if="state === 'plan-ready' && physicalResolvedPlan"
       class="mt-6 rounded-2xl bg-red-50 p-5 dark:bg-red-950/40"
     >
-      <h3 class="font-semibold">ResolvedFlashPlan 最終確認</h3>
+      <h3 class="font-semibold">Physical ResolvedFlashPlan 最終確認</h3>
       <p class="mt-2 text-sm">
-        Canonical script：<span class="font-mono">{{ activeResolvedPlan.canonicalScript }}</span>
+        Canonical script：<span class="font-mono">{{ physicalResolvedPlan.canonicalScript }}</span>
       </p>
       <p class="mt-1 text-xs break-all text-black/60 dark:text-white/60">
-        Plan hash：<span class="font-mono">{{ activeResolvedPlan.resolutionHash }}</span>
+        Plan hash：<span class="font-mono">{{ physicalResolvedPlan.planHash }}</span>
       </p>
+      <p class="mt-1 text-sm">
+        總映像大小：{{ formatBytes(physicalResolvedPlan.totalImageBytes) }}
+      </p>
+      <dl
+        class="mt-4 grid gap-3 rounded-xl bg-white/70 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4 dark:bg-black/20"
+      >
+        <div>
+          <dt class="text-xs opacity-60">ROM</dt>
+          <dd>{{ sourceFile.name }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Device product</dt>
+          <dd>{{ physicalReadiness?.device.product ?? 'unknown' }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">模式</dt>
+          <dd>{{ plan.mode }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Flash</dt>
+          <dd>{{ physicalPlanSummary.flashCount }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Erase / Format</dt>
+          <dd>{{ physicalPlanSummary.eraseCount }} / {{ physicalPlanSummary.formatCount }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">OEM / literal</dt>
+          <dd>{{ physicalPlanSummary.literalCommandCount }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Reboot / set_active</dt>
+          <dd>{{ physicalPlanSummary.rebootCount }} / {{ physicalPlanSummary.setActiveCount }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Userdata</dt>
+          <dd>{{ physicalPlanSummary.userdataEffect ? '會變更' : '未辨識到變更' }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Metadata</dt>
+          <dd>{{ physicalPlanSummary.metadataEffect ? '會變更' : '未辨識到變更' }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Boot chain</dt>
+          <dd>{{ physicalPlanSummary.bootChainEffect ? '涉及' : '未辨識到' }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">Bootloader 狀態</dt>
+          <dd>{{ hasBootloaderStateChanges ? '會變更（二次確認）' : '不變更' }}</dd>
+        </div>
+        <div>
+          <dt class="text-xs opacity-60">特殊模式切換</dt>
+          <dd>{{ hasModeTransitions ? '涉及' : '未辨識到' }}</dd>
+        </div>
+      </dl>
       <ol
         class="mt-4 max-h-64 space-y-1 overflow-auto rounded-xl bg-white/70 p-3 font-mono text-xs dark:bg-black/20"
       >
         <li
-          v-for="(operation, index) in activeResolvedPlan.operations"
-          :key="`${index}-${operation.type}`"
+          v-for="item in physicalResolvedPlan.operations"
+          :key="`${item.index}-${item.operation.type}`"
         >
-          #{{ index + 1 }} {{ operationLabel(operation) }}
-          <span v-if="operation.type === 'flash'"> ← {{ operation.archivePath }}</span>
-          <span v-if="operation.type === 'fastboot-command'">
-            — {{ operation.rawCommand }} [{{ operation.risk }}]
+          #{{ item.index + 1 }} {{ operationLabel(item.operation) }}
+          <span v-if="item.partition">
+            — {{ item.partition.scriptPartition }} → {{ item.partition.transportPartition }}
           </span>
+          <span v-if="item.operation.type === 'flash'">
+            ← {{ item.operation.archivePath }} ({{ formatBytes(item.imageSize) }})
+          </span>
+          <span v-if="item.operation.type === 'fastboot-command'">
+            — {{ item.operation.rawCommand }} [{{ item.operation.risk }}]
+          </span>
+          <span class="block opacity-60">source {{ operationSourceLabel(item.operation) }}</span>
         </li>
       </ol>
       <label
@@ -422,22 +680,94 @@ onBeforeUnmount(() => store.reset())
           </strong>
         </span>
       </label>
+      <label
+        v-if="hasDestructiveOperations"
+        class="mt-3 flex items-start gap-3 text-sm text-red-800 dark:text-red-200"
+      >
+        <input v-model="destructiveConfirmed" class="mt-1" type="checkbox" />
+        <span>我確認計畫包含 erase、format、-w 或 userdata／metadata 覆寫。</span>
+      </label>
+      <label
+        v-if="hasBootloaderStateChanges"
+        class="mt-3 flex items-start gap-3 text-sm text-red-800 dark:text-red-200"
+      >
+        <span>
+          Bootloader lock／unlock 不會在主要刷寫階段執行；所有先前 operation 成功後，系統會重新讀取
+          product，並要求 codename 與獨立二次確認。
+        </span>
+      </label>
+      <label
+        v-if="hasModeTransitions"
+        class="mt-3 flex items-start gap-3 text-sm text-red-800 dark:text-red-200"
+      >
+        <input v-model="modeTransitionConfirmed" class="mt-1" type="checkbox" />
+        <span>我確認計畫包含 EDL 或其他特殊模式切換。</span>
+      </label>
+      <div
+        v-if="physicalValidationModeEnabled"
+        class="mt-4 rounded-xl border border-violet-300 bg-violet-50 p-4 text-sm dark:border-violet-800 dark:bg-violet-950/40"
+      >
+        <p class="font-semibold">Developer Physical validation mode</p>
+        <p class="mt-1 text-xs">
+          此模式只允許選取 immutable ResolvedFlashPlan 內既有 operation，不代表完整刷機已驗證。
+        </p>
+        <label class="mt-3 block">
+          執行範圍
+          <select
+            v-model="validationScope"
+            class="mt-1 block w-full rounded-lg border border-black/15 bg-white px-3 py-2 dark:border-white/20 dark:bg-black/30"
+          >
+            <option value="full-plan">完整計畫</option>
+            <option value="stop-before">執行到指定 operation 前停止</option>
+            <option value="single-operation">只執行指定 operation</option>
+          </select>
+        </label>
+        <label v-if="validationScope !== 'full-plan'" class="mt-3 block">
+          固定 operation
+          <select
+            v-model.number="validationOperationIndex"
+            class="mt-1 block w-full rounded-lg border border-black/15 bg-white px-3 py-2 font-mono text-xs dark:border-white/20 dark:bg-black/30"
+          >
+            <option
+              v-for="item in physicalResolvedPlan.operations"
+              :key="item.index"
+              :value="item.index"
+            >
+              #{{ item.index + 1 }} {{ operationLabel(item.operation) }}
+            </option>
+          </select>
+        </label>
+      </div>
       <label class="flex items-start gap-3 text-sm">
         <input v-model="startConfirmed" class="mt-1" type="checkbox" />
         <span>我已確認裝置、ROM 與所選腳本模式，了解刷寫中斷可能導致裝置無法開機。</span>
       </label>
       <button
+        v-if="physicalExecutionEnabled"
         class="mt-4 rounded-xl bg-red-700 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
-        :disabled="!startConfirmed || (highRiskOperations.length > 0 && !vendorCommandConfirmed)"
+        :disabled="
+          !startConfirmed ||
+          !physicalReadiness?.readyForExecution ||
+          (highRiskOperations.length > 0 && !vendorCommandConfirmed) ||
+          (hasDestructiveOperations && !destructiveConfirmed) ||
+          (hasModeTransitions && !modeTransitionConfirmed)
+        "
         type="button"
         @click="startFlashing"
       >
-        開始依 FlashPlan 刷寫
+        開始依已確認的 Physical FlashPlan 刷寫
       </button>
+      <p v-else class="mt-4 text-sm font-medium text-amber-800 dark:text-amber-200">
+        Production physical execution capability 未啟用；本頁只提供實體預檢與 dry-run。
+      </p>
     </div>
 
     <div
-      v-if="state === 'flashing' || state === 'waiting-reconnect'"
+      v-if="
+        state === 'flashing' ||
+        state === 'waiting-reconnect' ||
+        physicalState === 'cancel-requested'
+      "
       class="mt-6 rounded-2xl border border-black/10 p-5 dark:border-white/10"
       aria-live="polite"
     >
@@ -456,14 +786,23 @@ onBeforeUnmount(() => store.reset())
           :style="{ width: `${execution.partitionProgress.percent}%` }"
         ></div>
       </div>
+      <p class="mt-2 text-xs text-black/55 dark:text-white/55">
+        整體進度：{{ overallProgressPercent.toFixed(1) }}%（依已完成 operation 與目前 image bytes）
+      </p>
       <button
         v-if="state === 'waiting-reconnect'"
         class="mt-4 rounded-xl border border-black/15 px-5 py-2.5 text-sm font-medium dark:border-white/20"
         type="button"
-        @click="store.reconnectDevice"
+        @click="reconnect"
       >
         重新選擇已切換模式的裝置
       </button>
+      <p
+        v-if="physicalState === 'cancel-requested'"
+        class="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100"
+      >
+        正在完成目前的 Fastboot 操作，完成後停止。請勿拔除 USB。
+      </p>
     </div>
 
     <div
@@ -512,6 +851,17 @@ onBeforeUnmount(() => store.reset())
       <ol class="mt-3 max-h-64 space-y-2 overflow-auto font-mono text-xs">
         <li v-for="(entry, index) in logs" :key="`${entry.timestamp}-${index}`">
           {{ entry.timestamp }} #{{ entry.operationIndex + 1 }} {{ entry.operationType }}
+          {{ entry.partition ?? '' }} — {{ entry.status }}
+        </li>
+      </ol>
+    </details>
+    <details v-if="physicalLogs.length" class="mt-6">
+      <summary class="cursor-pointer text-sm font-medium">
+        Physical operation 記錄（{{ physicalLogs.length }} 筆）
+      </summary>
+      <ol class="mt-3 max-h-64 space-y-2 overflow-auto font-mono text-xs">
+        <li v-for="(entry, index) in physicalLogs" :key="`${entry.startedAt}-${index}`">
+          {{ entry.startedAt }} #{{ entry.index + 1 }} {{ entry.type }}
           {{ entry.partition ?? '' }} — {{ entry.status }}
         </li>
       </ol>

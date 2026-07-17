@@ -13,6 +13,10 @@ jobs:
       VITE_ENABLE_FASTBOOT_DIAGNOSTICS: 'false'
       VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE: 'false'
       VITE_ENABLE_MIFLASH_COMPATIBILITY: 'false'
+      VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING: 'false'
+      VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS: 'false'
+      VITE_ENABLE_BOOTLOADER_STATE_CHANGES: 'false'
+      VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS: 'false'
 
     steps:
       - name: Checkout
@@ -56,4 +60,14 @@ jobs:
         env:
           VITE_ENABLE_MIFLASH_COMPATIBILITY: 'true'
           VITE_ENABLE_EXPERIMENTAL_FLASHING: 'false'
+        run: pnpm run build
+
+      - name: Build feature-gated physical Fastboot runtime
+        env:
+          VITE_ENABLE_EXPERIMENTAL_FLASHING: 'true'
+          VITE_ENABLE_MIFLASH_COMPATIBILITY: 'true'
+          VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING: 'true'
+          VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS: 'true'
+          VITE_ENABLE_BOOTLOADER_STATE_CHANGES: 'true'
+          VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS: 'true'
         run: pnpm run build

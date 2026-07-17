@@ -62,6 +62,11 @@ class MemoryDirectoryHandle implements XiaomiExtractionDirectoryHandle {
     }
     return Promise.resolve(file)
   }
+
+  removeEntry(name: string): Promise<void> {
+    this.files.delete(name)
+    return Promise.resolve()
+  }
 }
 
 function plan(): XiaomiFlashPlan {
@@ -142,5 +147,69 @@ describe('XiaomiImageExtractor', () => {
       new Uint8Array([1, 2, 3]).buffer
     )
     expect(directory.directories.get('images')?.files.has('super.img')).toBe(false)
+    expect(result.sources.get('images/boot.img')?.size).toBe(3)
+  })
+
+  it('hard-blocks an inventory size mismatch before an image can be used', async () => {
+    const archive = createTar([
+      { name: 'sea_global_images/images/boot.img', content: new Uint8Array([1, 2, 3]) },
+      { name: 'sea_global_images/images/vbmeta.img', content: new Uint8Array([4, 5]) }
+    ])
+    const inspection: XiaomiPackageInspection = {
+      filename: 'sea.tgz',
+      entries: [
+        { path: 'sea_global_images/images/boot.img', size: 4, type: 'file' },
+        { path: 'sea_global_images/images/vbmeta.img', size: 2, type: 'file' }
+      ],
+      scripts: [],
+      antiRollback: null,
+      totalUncompressedBytes: 6,
+      inspectedAt: new Date(0).toISOString()
+    }
+
+    await expect(
+      new XiaomiImageExtractor().extractTarStream(
+        chunkedStream(archive, 97),
+        inspection,
+        plan(),
+        new MemoryDirectoryHandle()
+      )
+    ).rejects.toThrow('inventory')
+  })
+
+  it('cleans extracted temporary files when the scan is cancelled', async () => {
+    const archive = createTar([
+      {
+        name: 'sea_global_images/images/boot.img',
+        content: new Uint8Array(4096).fill(1)
+      },
+      { name: 'sea_global_images/images/vbmeta.img', content: new Uint8Array([4, 5]) }
+    ])
+    const inspection: XiaomiPackageInspection = {
+      filename: 'sea.tgz',
+      entries: [
+        { path: 'sea_global_images/images/boot.img', size: 4096, type: 'file' },
+        { path: 'sea_global_images/images/vbmeta.img', size: 2, type: 'file' }
+      ],
+      scripts: [],
+      antiRollback: null,
+      totalUncompressedBytes: 4098,
+      inspectedAt: new Date(0).toISOString()
+    }
+    const controller = new AbortController()
+    const directory = new MemoryDirectoryHandle()
+    await expect(
+      new XiaomiImageExtractor().extractTarStream(
+        chunkedStream(archive, 97),
+        inspection,
+        plan(),
+        directory,
+        {
+          signal: controller.signal,
+          onProgress: () => controller.abort()
+        }
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(directory.directories.get('images')?.files.size ?? 0).toBe(0)
   })
 })

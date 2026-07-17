@@ -8,5 +8,17 @@ export const featureFlags = Object.freeze({
   allowUnverifiedRomOverride: parseBooleanFeatureFlag(
     import.meta.env.VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE
   ),
-  miflashCompatibility: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_MIFLASH_COMPATIBILITY)
+  miflashCompatibility: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_MIFLASH_COMPATIBILITY),
+  physicalFastbootFlashing: parseBooleanFeatureFlag(
+    import.meta.env.VITE_ENABLE_PHYSICAL_FASTBOOT_FLASHING
+  ),
+  destructiveFastbootOperations: parseBooleanFeatureFlag(
+    import.meta.env.VITE_ENABLE_DESTRUCTIVE_FASTBOOT_OPERATIONS
+  ),
+  bootloaderStateChanges: parseBooleanFeatureFlag(
+    import.meta.env.VITE_ENABLE_BOOTLOADER_STATE_CHANGES
+  ),
+  fastbootModeTransitions: parseBooleanFeatureFlag(
+    import.meta.env.VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS
+  )
 })

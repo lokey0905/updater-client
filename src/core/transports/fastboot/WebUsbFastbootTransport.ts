@@ -113,10 +113,19 @@ export class WebUsbFastbootTransport implements FastbootTransport {
     file: File,
     onProgress?: (progress: FlashProgress) => void
   ): Promise<void> {
+    return this.flashPartition(partition, file, onProgress)
+  }
+
+  async flashPartition(
+    partition: string,
+    image: Blob,
+    onProgress?: (progress: FlashProgress) => void
+  ): Promise<void> {
     const target = validateArgument(partition, '分區名稱')
     try {
       onProgress?.({ phase: 'preparing', fraction: 0, percent: 0 })
-      await this.requireClient().flashBlob(target, 'current', file, (fraction) => {
+      // Partition resolution is completed before execution, so the adapter must not append a slot.
+      await this.requireClient().flashBlob(target, undefined, image, (fraction) => {
         const normalized = Math.min(1, Math.max(0, fraction))
         onProgress?.({
           phase: normalized >= 1 ? 'flashing' : 'transferring',
@@ -130,14 +139,26 @@ export class WebUsbFastbootTransport implements FastbootTransport {
   }
 
   async erase(partition: string): Promise<void> {
+    return this.erasePartition(partition)
+  }
+
+  async erasePartition(partition: string): Promise<void> {
     await this.runRestrictedCommand(`erase:${validateArgument(partition, '分區名稱')}`)
   }
 
   format(partition: string): Promise<void> {
+    return this.formatPartition(partition)
+  }
+
+  formatPartition(partition: string): Promise<void> {
     return this.runRestrictedCommand(`format:${validateArgument(partition, '分區名稱')}`)
   }
 
   wipe(): Promise<void> {
+    return this.wipeDevice()
+  }
+
+  wipeDevice(): Promise<void> {
     return this.runRestrictedCommand('-w')
   }
 
@@ -146,7 +167,11 @@ export class WebUsbFastbootTransport implements FastbootTransport {
     if (normalized !== 'a' && normalized !== 'b') {
       throw new FastbootTransportError('invalid-argument', '作用中 slot 只能是 a 或 b。')
     }
-    await this.runRestrictedCommand(`set_active:${normalized}`)
+    await this.setActiveSlot(normalized)
+  }
+
+  async setActiveSlot(slot: 'a' | 'b'): Promise<void> {
+    await this.runRestrictedCommand(`set_active:${slot}`)
   }
 
   async reboot(target?: 'bootloader' | 'fastboot'): Promise<void> {
@@ -162,6 +187,10 @@ export class WebUsbFastbootTransport implements FastbootTransport {
   }
 
   async executeCommand(operation: FastbootLiteralCommand): Promise<void> {
+    return this.runLiteralCommand(operation)
+  }
+
+  async runLiteralCommand(operation: FastbootLiteralCommand): Promise<void> {
     const namespace = operation.namespace
     const command = validateArgument(operation.command, 'Fastboot command')
     const args = operation.args.map((argument) => validateArgument(argument, 'Fastboot 參數'))

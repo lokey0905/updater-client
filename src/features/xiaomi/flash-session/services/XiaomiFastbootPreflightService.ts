@@ -11,7 +11,7 @@ import {
   XiaomiFlashPlanResolutionError,
   XiaomiFlashPlanResolver
 } from '../../flash-plan/services/XiaomiFlashPlanResolver'
-import type { XiaomiPreflightResult } from '../types'
+import type { XiaomiFastbootDeviceSnapshot, XiaomiPreflightResult } from '../types'
 import { evaluateRomFlashPolicy } from './romFlashPolicy'
 
 const UNLOCKED_VALUES = new Set(['1', 'yes', 'true', 'unlocked'])
@@ -45,48 +45,26 @@ function getBootloaderState(value: string | null): 'unlocked' | 'locked' | 'unkn
 export class XiaomiFastbootPreflightService {
   private readonly resolver = new XiaomiFlashPlanResolver()
 
-  async inspect(
+  async inspectDevice(
     transport: FastbootTransport,
-    plan: XiaomiFlashPlan,
-    files: ReadonlyMap<string, File>,
-    options: {
-      integrity: RomIntegrityEvidence
-      tgzSafetyPassed: boolean
-      sourceSafetyPassed: boolean
-      allowUnverifiedRomOverride: boolean
-      unverifiedRomOverrideAccepted: boolean
+    plan: XiaomiFlashPlan
+  ): Promise<XiaomiFastbootDeviceSnapshot> {
+    // Fastboot is a serial protocol. Read every variable independently and in order.
+    const variables = {} as Record<FastbootPreflightVariable, string | null>
+    for (const name of FASTBOOT_PREFLIGHT_VARIABLES) {
+      variables[name] = await readVariable(transport, name)
     }
-  ): Promise<XiaomiPreflightResult> {
-    const values = await Promise.all(
-      FASTBOOT_PREFLIGHT_VARIABLES.map(
-        async (name) => [name, await readVariable(transport, name)] as const
-      )
-    )
-    const variables = Object.fromEntries(values) as Record<FastbootPreflightVariable, string | null>
     const identity: FastbootDeviceIdentity = {
       protocol: 'fastboot',
       ...(variables.product ? { product: variables.product } : {}),
       variables
     }
-    const missingFiles = plan.referencedFiles.filter((path) => !files.has(path))
-    const lockIndex = plan.operations.findIndex(isBootloaderLockOperation)
-    const postLockOperations = lockIndex >= 0 ? plan.operations.slice(lockIndex + 1) : []
-    const firstPostLockReboot = postLockOperations.findIndex(
-      (operation) => operation.type === 'reboot'
-    )
-    const hasUnsafePostLockOperation =
-      postLockOperations.some(
-        (operation) => !isBootloaderLockOperation(operation) && operation.type !== 'reboot'
-      ) ||
-      (firstPostLockReboot >= 0 &&
-        postLockOperations.slice(firstPostLockReboot + 1).some(isBootloaderLockOperation))
-    const policyPlan = hasUnsafePostLockOperation ? { ...plan, executable: false } : plan
-
     const productMatches =
       Boolean(variables.product) &&
       plan.expectedProducts.some(
         (product) => product.toLowerCase() === variables.product?.trim().toLowerCase()
       )
+
     let resolvedPlan: ResolvedXiaomiFlashPlan | null = null
     let resolutionError: XiaomiFlashPlanResolutionError | null = null
     try {
@@ -102,34 +80,86 @@ export class XiaomiFastbootPreflightService {
     const hasAntiAssertion = plan.operations.some(
       (operation) => operation.type === 'assert-anti-rollback'
     )
-    const antiRollbackPolicyPassed =
-      !hasAntiAssertion || resolutionError?.code !== 'anti-rollback-failure'
-    const resolvedPolicyPlan =
-      resolutionError?.code === 'unresolved-conditional' ||
-      resolutionError?.code === 'plan-not-executable'
-        ? { ...policyPlan, executable: false }
-        : policyPlan
+    return {
+      identity,
+      productMatches,
+      bootloaderState: getBootloaderState(variables.unlocked),
+      antiRollbackPolicyPassed:
+        !hasAntiAssertion || resolutionError?.code !== 'anti-rollback-failure',
+      resolvedPlan,
+      resolutionErrorCode: resolutionError?.code ?? null
+    }
+  }
+
+  evaluateSnapshot(
+    plan: XiaomiFlashPlan,
+    files: ReadonlyMap<string, File>,
+    snapshot: XiaomiFastbootDeviceSnapshot,
+    options: {
+      integrity: RomIntegrityEvidence
+      tgzSafetyPassed: boolean
+      sourceSafetyPassed: boolean
+      allowUnverifiedRomOverride: boolean
+      unverifiedRomOverrideAccepted: boolean
+    }
+  ): XiaomiPreflightResult {
+    const missingFiles = snapshot.resolvedPlan
+      ? snapshot.resolvedPlan.referencedFiles.filter((path) => !files.has(path))
+      : plan.referencedFiles.filter((path) => !files.has(path))
+    const lockIndex = plan.operations.findIndex(isBootloaderLockOperation)
+    const postLockOperations = lockIndex >= 0 ? plan.operations.slice(lockIndex + 1) : []
+    const firstPostLockReboot = postLockOperations.findIndex(
+      (operation) => operation.type === 'reboot'
+    )
+    const hasUnsafePostLockOperation =
+      postLockOperations.some(
+        (operation) => !isBootloaderLockOperation(operation) && operation.type !== 'reboot'
+      ) ||
+      (firstPostLockReboot >= 0 &&
+        postLockOperations.slice(firstPostLockReboot + 1).some(isBootloaderLockOperation))
+    let policyPlan = hasUnsafePostLockOperation ? { ...plan, executable: false } : plan
+    if (
+      snapshot.resolutionErrorCode === 'unresolved-conditional' ||
+      snapshot.resolutionErrorCode === 'plan-not-executable'
+    ) {
+      policyPlan = { ...policyPlan, executable: false }
+    }
     const policyContext = {
       integrity: options.integrity,
-      plan: resolvedPolicyPlan,
+      plan: policyPlan,
       missingExtractedFiles: missingFiles,
       tgzSafetyPassed: options.tgzSafetyPassed,
       sourceSafetyPassed: options.sourceSafetyPassed,
-      productMatches,
-      bootloaderState: getBootloaderState(variables.unlocked),
-      antiRollbackPolicyPassed,
+      productMatches: snapshot.productMatches,
+      bootloaderState: snapshot.bootloaderState,
+      antiRollbackPolicyPassed: snapshot.antiRollbackPolicyPassed,
       allowUnverifiedRomOverride: options.allowUnverifiedRomOverride,
       unverifiedRomOverrideAccepted: options.unverifiedRomOverrideAccepted
     } as const
     const policy = evaluateRomFlashPolicy(policyContext)
-
     return {
       passed: policy.allowed,
-      identity,
+      identity: snapshot.identity,
       issues: policy.hardBlockReasons,
       policy,
       policyContext,
-      resolvedPlan
+      resolvedPlan: snapshot.resolvedPlan
     }
+  }
+
+  async inspect(
+    transport: FastbootTransport,
+    plan: XiaomiFlashPlan,
+    files: ReadonlyMap<string, File>,
+    options: {
+      integrity: RomIntegrityEvidence
+      tgzSafetyPassed: boolean
+      sourceSafetyPassed: boolean
+      allowUnverifiedRomOverride: boolean
+      unverifiedRomOverrideAccepted: boolean
+    }
+  ): Promise<XiaomiPreflightResult> {
+    const snapshot = await this.inspectDevice(transport, plan)
+    return this.evaluateSnapshot(plan, files, snapshot, options)
   }
 }

@@ -15,6 +15,7 @@ export class MockFastbootTransport implements FastbootTransport {
     ['unlocked', 'yes'],
     ['secure', 'yes'],
     ['current-slot', 'a'],
+    ['slot-count', '2'],
     ['anti', '1'],
     ['crc', null],
     ['is-userspace', 'no'],
@@ -58,7 +59,20 @@ export class MockFastbootTransport implements FastbootTransport {
     onProgress?.({ phase: 'flashing', fraction: 1, percent: 100 })
   }
 
+  async flashPartition(
+    partition: string,
+    _image: Blob,
+    onProgress?: (progress: FlashProgress) => void
+  ): Promise<void> {
+    await this.record(`flash:${partition}`)
+    onProgress?.({ phase: 'flashing', fraction: 1, percent: 100 })
+  }
+
   erase(partition: string): Promise<void> {
+    return this.record(`erase:${partition}`)
+  }
+
+  erasePartition(partition: string): Promise<void> {
     return this.record(`erase:${partition}`)
   }
 
@@ -66,11 +80,23 @@ export class MockFastbootTransport implements FastbootTransport {
     return this.record(`format:${partition}`)
   }
 
+  formatPartition(partition: string): Promise<void> {
+    return this.record(`format:${partition}`)
+  }
+
   wipe(): Promise<void> {
     return this.record('wipe')
   }
 
+  wipeDevice(): Promise<void> {
+    return this.record('wipe')
+  }
+
   setActive(slot: string): Promise<void> {
+    return this.record(`set-active:${slot}`)
+  }
+
+  setActiveSlot(slot: 'a' | 'b'): Promise<void> {
     return this.record(`set-active:${slot}`)
   }
 
@@ -87,6 +113,10 @@ export class MockFastbootTransport implements FastbootTransport {
     return this.record(
       `${namespace}${operation.command}${operation.args.length ? ` ${operation.args.join(' ')}` : ''}`
     )
+  }
+
+  runLiteralCommand(operation: FastbootLiteralCommand): Promise<void> {
+    return this.executeCommand(operation)
   }
 
   private record(value: string): Promise<void> {

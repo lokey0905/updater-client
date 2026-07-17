@@ -89,6 +89,20 @@ export interface XiaomiPreflightResult {
   resolvedPlan: ResolvedXiaomiFlashPlan | null
 }
 
+export interface XiaomiFastbootDeviceSnapshot {
+  identity: FastbootDeviceIdentity
+  productMatches: boolean
+  bootloaderState: 'unlocked' | 'locked' | 'unknown'
+  antiRollbackPolicyPassed: boolean
+  resolvedPlan: ResolvedXiaomiFlashPlan | null
+  resolutionErrorCode:
+    | 'product-mismatch'
+    | 'anti-rollback-failure'
+    | 'unresolved-conditional'
+    | 'plan-not-executable'
+    | null
+}
+
 export interface UnverifiedRomAcknowledgements {
   understandsNoTrustedChecksum: boolean
   understandsLocalHashesAreNotOfficial: boolean
