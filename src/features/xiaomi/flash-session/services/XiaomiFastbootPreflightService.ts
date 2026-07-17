@@ -1,4 +1,4 @@
-import type { FastbootTransport } from '@/core/transports/FastbootTransport'
+import type { PhysicalFastbootTransport } from '@/core/transports/FastbootTransport'
 import type { RomIntegrityEvidence } from '@/core/download/RomIntegrity'
 import {
   FASTBOOT_PREFLIGHT_VARIABLES,
@@ -25,7 +25,7 @@ function isBootloaderLockOperation(operation: XiaomiFlashPlan['operations'][numb
 }
 
 async function readVariable(
-  transport: FastbootTransport,
+  transport: PhysicalFastbootTransport,
   name: FastbootPreflightVariable
 ): Promise<string | null> {
   try {
@@ -46,7 +46,7 @@ export class XiaomiFastbootPreflightService {
   private readonly resolver = new XiaomiFlashPlanResolver()
 
   async inspectDevice(
-    transport: FastbootTransport,
+    transport: PhysicalFastbootTransport,
     plan: XiaomiFlashPlan
   ): Promise<XiaomiFastbootDeviceSnapshot> {
     // Fastboot is a serial protocol. Read every variable independently and in order.
@@ -148,7 +148,7 @@ export class XiaomiFastbootPreflightService {
   }
 
   async inspect(
-    transport: FastbootTransport,
+    transport: PhysicalFastbootTransport,
     plan: XiaomiFlashPlan,
     files: ReadonlyMap<string, File>,
     options: {

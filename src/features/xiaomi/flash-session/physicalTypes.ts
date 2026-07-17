@@ -1,6 +1,14 @@
 import type { RomIntegrityStatus } from '@/core/download/RomIntegrity'
+import type { RomArchiveIntegrityEvidence } from '@/core/download/RomIntegrityEvidenceService'
+import type { FlashProgress, PhysicalFastbootTransport } from '@/core/transports/FastbootTransport'
 
-import type { XiaomiResolvedFlashOperation } from '../flash-plan/types'
+import type {
+  XiaomiFlashPlan,
+  XiaomiFlashPlanMode,
+  XiaomiResolvedFlashOperation
+} from '../flash-plan/types'
+import type { XiaomiPackageInspection } from '../package/types'
+import type { XiaomiPreflightResult } from './types'
 
 export interface PhysicalFastbootCapabilities {
   physicalFlashingEnabled: boolean
@@ -127,3 +135,92 @@ export type PhysicalValidationExecutionScope =
   | { type: 'bootloader-state-change-phase' }
   | { type: 'stop-before'; operationIndex: number }
   | { type: 'single-operation'; operationIndex: number }
+
+export interface PhysicalFastbootSessionInput {
+  rom: {
+    codename: string
+    version: string
+    filename: string
+    expectedMd5: string | null
+  }
+  archive: {
+    file: File
+    fileToken: string
+    integrityEvidence: RomArchiveIntegrityEvidence
+    inspection: XiaomiPackageInspection
+  }
+  plan: {
+    mode: XiaomiFlashPlanMode
+    parsedPlan: XiaomiFlashPlan
+    canonicalScript: string
+  }
+  transport: PhysicalFastbootTransport
+  capabilities: PhysicalFastbootCapabilities
+}
+
+export type PhysicalDryRunUiState =
+  | 'idle'
+  | 'validating-file'
+  | 'reading-device'
+  | 'resolving-conditionals'
+  | 'extracting-images'
+  | 'resolving-partitions'
+  | 'freezing-plan'
+  | 'ready'
+  | 'blocked'
+  | 'failed'
+
+export interface PhysicalFastbootConnectionSummary {
+  connected: boolean
+  product: string | null
+  mode: 'bootloader-fastboot' | 'fastbootd' | 'unknown'
+  bootloaderState: 'unlocked' | 'locked' | 'unknown'
+}
+
+export interface PhysicalFastbootConfirmation {
+  planHash: string
+  fileToken: string
+  confirmedAt: number
+  generalConfirmed: boolean
+  destructiveConfirmed: boolean
+  bootloaderStateConfirmed: boolean
+  modeTransitionConfirmed: boolean
+  vendorCommandsConfirmed: boolean
+}
+
+export interface PhysicalFastbootConfirmationInput {
+  generalConfirmed: boolean
+  destructiveConfirmed: boolean
+  bootloaderStateConfirmed: boolean
+  modeTransitionConfirmed: boolean
+  vendorCommandsConfirmed: boolean
+}
+
+export interface PhysicalFastbootDryRunUiResult {
+  preflight: XiaomiPreflightResult
+  resolvedPlan: PhysicalResolvedFastbootPlan
+  readiness: PhysicalFastbootReadinessReport
+}
+
+export type PhysicalFastbootUiEvent =
+  | { type: 'state-change'; state: PhysicalFlashSessionState }
+  | { type: 'dry-run-state-change'; state: PhysicalDryRunUiState }
+  | {
+      type: 'operation-started'
+      index: number
+      operation: PhysicalResolvedFlashOperation
+      sequenceIndex: number
+      total: number
+    }
+  | {
+      type: 'transfer-progress'
+      index: number
+      progress: FlashProgress
+      transferredBytes: number
+      totalBytes: number
+    }
+  | { type: 'operation-completed'; index: number; completed: number; total: number }
+  | { type: 'operation-log'; entry: PhysicalFlashOperationLog }
+  | { type: 'operation-failed'; index: number; category: string; message: string }
+  | { type: 'reconnect-required'; target: 'bootloader' | 'fastboot' }
+  | { type: 'completed' }

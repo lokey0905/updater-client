@@ -12,6 +12,7 @@ import {
   type RomIntegrityEvidenceService
 } from '@/core/download/RomIntegrityEvidenceService'
 import { WebUsbFastbootTransport } from '@/core/transports/fastboot/WebUsbFastbootTransport'
+import type { FastbootTransport } from '@/core/transports/FastbootTransport'
 
 import type {
   ResolvedXiaomiFlashPlan,
@@ -72,6 +73,7 @@ function requiresHighRiskCommandConfirmation(operation: XiaomiResolvedFlashOpera
 
 export interface XiaomiFlashSessionDependencies {
   runtime: XiaomiFlashRuntimeSession
+  createTransport?: () => FastbootTransport
   preflight: XiaomiFastbootPreflightService
   executor: XiaomiFlashExecutor
   extractor: XiaomiImageExtractor
@@ -156,6 +158,15 @@ export function createXiaomiFlashSessionStore(
     let physicalReconnectTimer: number | null = null
     let physicalReconnectTarget: 'bootloader' | 'fastboot' | null = null
     let physicalReconnectPlanHash: string | null = null
+
+    function getOrCreateTransport(): FastbootTransport {
+      if (!runtime.hasTransport()) {
+        const createTransport = dependencies.createTransport
+        if (!createTransport) throw new Error('Fastboot transport factory 尚未設定。')
+        runtime.setTransport(markRaw(createTransport()))
+      }
+      return runtime.getTransport()
+    }
 
     function setStage(stage: XiaomiFlashSessionState): void {
       if (
@@ -343,7 +354,7 @@ export function createXiaomiFlashSessionStore(
           )
         }
         const result = await physicalDryRunService.run(
-          runtime.getTransport(),
+          getOrCreateTransport(),
           source,
           inspection,
           plan,
@@ -404,7 +415,7 @@ export function createXiaomiFlashSessionStore(
       errorMessage.value = null
       try {
         // This is the only initial connection path and must be called by a button click.
-        await runtime.getTransport().connect()
+        await getOrCreateTransport().connect()
         state.value = 'preflight'
         const result = await preflightService.inspect(
           runtime.getTransport(),
@@ -904,7 +915,9 @@ export function createXiaomiFlashSessionStore(
 
     function reset(): void {
       cancel()
-      void runtime.getTransport().disconnect()
+      if (runtime.hasTransport()) {
+        void runtime.getTransport().disconnect()
+      }
       runtime.reset()
       state.value = 'idle'
       codename.value = null
@@ -1085,11 +1098,11 @@ export function createXiaomiFlashSessionStore(
   })
 }
 
-const transport = new WebUsbFastbootTransport()
-const runtime = new XiaomiFlashRuntimeSession(transport)
+const runtime = new XiaomiFlashRuntimeSession()
 
 export const useXiaomiFlashSessionStore = createXiaomiFlashSessionStore({
   runtime,
+  createTransport: () => new WebUsbFastbootTransport(),
   preflight: new XiaomiFastbootPreflightService(),
   executor: new XiaomiFlashExecutor(),
   extractor: new XiaomiImageExtractor(),

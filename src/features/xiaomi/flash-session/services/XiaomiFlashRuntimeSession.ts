@@ -20,9 +20,9 @@ export class XiaomiFlashRuntimeSession {
   private imageSources = new Map<string, FlashImageSource>()
   private integrityEvidence: RomIntegrityEvidence = createNotCalculatedIntegrityEvidence()
   private archiveIntegrityEvidence: RomArchiveIntegrityEvidence | null = null
-  private readonly transport: FastbootTransport
+  private transport: FastbootTransport | null
 
-  constructor(transport: FastbootTransport) {
+  constructor(transport: FastbootTransport | null = null) {
     this.transport = transport
   }
 
@@ -77,7 +77,26 @@ export class XiaomiFlashRuntimeSession {
   }
 
   getTransport(): FastbootTransport {
+    if (!this.transport) throw new Error('Fastboot transport 尚未由使用者手勢建立。')
     return this.transport
+  }
+
+  hasTransport(): boolean {
+    return this.transport !== null
+  }
+
+  setTransport(transport: FastbootTransport): void {
+    if (this.transport?.isConnected()) {
+      throw new Error('已有連線中的 Fastboot transport，不能替換。')
+    }
+    this.transport = transport
+  }
+
+  clearTransport(): void {
+    if (this.transport?.isConnected()) {
+      throw new Error('請先中斷 Fastboot transport。')
+    }
+    this.transport = null
   }
 
   reset(): void {

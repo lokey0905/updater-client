@@ -7,7 +7,7 @@ import { featureFlags } from '@/config/features'
 
 import type { XiaomiDeviceIndexEntry } from '../../devices/types'
 import { useXiaomiDeviceSearchStore } from '../../devices/stores/xiaomiDeviceSearch'
-import XiaomiFlashSessionPanel from '../../flash-session/components/XiaomiFlashSessionPanel.vue'
+import XiaomiPhysicalFastbootWorkflow from '../../flash-session/components/XiaomiPhysicalFastbootWorkflow.vue'
 import { useXiaomiFlashSessionStore } from '../../flash-session/stores/xiaomiFlashSession'
 import XiaomiFlashPlanPreview from '../../flash-plan/components/XiaomiFlashPlanPreview.vue'
 import { useXiaomiPackageInspectionStore } from '../../package/stores/xiaomiPackageInspection'
@@ -520,7 +520,7 @@ onBeforeUnmount(() => {
             @inspect="inspectPackage"
             @select-mode="packageInspectionStore.selectMode"
           />
-          <XiaomiFlashSessionPanel
+          <XiaomiPhysicalFastbootWorkflow
             v-if="
               experimentalFlashingEnabled &&
               localFile &&
@@ -532,9 +532,8 @@ onBeforeUnmount(() => {
             "
             :key="`${localFile.name}-${selectedPlan.mode}`"
             :codename="romDetails.codename"
-            checksum-reference-source="XiaomiFirmwareUpdater"
+            :version="romDetails.version"
             :expected-md5="romDetails.md5"
-            :expected-size-text="romDetails.sizeText"
             :inspection="inspection"
             :integrity-evidence="packageIntegrity"
             :plan="selectedPlan"

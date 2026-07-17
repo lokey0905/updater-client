@@ -1,4 +1,4 @@
-import type { FastbootTransport } from '@/core/transports/FastbootTransport'
+import type { PhysicalFastbootTransport } from '@/core/transports/FastbootTransport'
 import type { RomIntegrityEvidence } from '@/core/download/RomIntegrity'
 
 import type { XiaomiFlashPlan } from '../../flash-plan/types'
@@ -89,7 +89,7 @@ export class PhysicalFastbootDryRunService {
   }
 
   async run(
-    transport: FastbootTransport,
+    transport: PhysicalFastbootTransport,
     sourceFile: File,
     inspection: XiaomiPackageInspection,
     parsedPlan: XiaomiFlashPlan,
@@ -174,7 +174,7 @@ export class PhysicalFastbootDryRunService {
   }
 
   async revalidateExecution(
-    transport: FastbootTransport,
+    transport: PhysicalFastbootTransport,
     parsedPlan: XiaomiFlashPlan,
     confirmedPlan: PhysicalResolvedFastbootPlan,
     imageSources: ReadonlyMap<string, FlashImageSource>,
