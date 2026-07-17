@@ -1,4 +1,9 @@
-import type { FastbootLockCommand, FastbootTransport, FlashProgress } from '../FastbootTransport'
+import type {
+  FastbootLiteralCommand,
+  FastbootLockCommand,
+  FastbootTransport,
+  FlashProgress
+} from '../FastbootTransport'
 import type { DeviceIdentity } from '../FlashTransport'
 import { FastbootTransportError, toFastbootTransportError } from './FastbootTransportError'
 
@@ -36,7 +41,8 @@ export type FastbootModuleLoader = () => Promise<FastbootModule>
 
 const loadFastbootModule: FastbootModuleLoader = () => import('@lineageos-infra/android-fastboot')
 
-const SAFE_ARGUMENT_PATTERN = /^[a-z0-9_.-]+$/i
+const SAFE_ARGUMENT_PATTERN = /^[a-z0-9._:+-]+$/i
+const FASTBOOT_PROTOCOL_COMMAND_BYTES = 64
 
 function validateArgument(value: string, label: string): string {
   const normalized = value.trim()
@@ -128,19 +134,11 @@ export class WebUsbFastbootTransport implements FastbootTransport {
   }
 
   format(partition: string): Promise<void> {
-    void partition
-    return Promise.reject(
-      new FastbootTransportError('unsupported', 'format 語義尚未完成實體裝置驗證，目前只允許預覽。')
-    )
+    return this.runRestrictedCommand(`format:${validateArgument(partition, '分區名稱')}`)
   }
 
   wipe(): Promise<void> {
-    return Promise.reject(
-      new FastbootTransportError(
-        'unsupported',
-        'fastboot -w 語義尚未完成實體裝置驗證，目前只允許預覽。'
-      )
-    )
+    return this.runRestrictedCommand('-w')
   }
 
   async setActive(slot: string): Promise<void> {
@@ -163,8 +161,21 @@ export class WebUsbFastbootTransport implements FastbootTransport {
     return this.runRestrictedCommand(command)
   }
 
-  executeOemCdms(): Promise<void> {
-    return this.runRestrictedCommand('oem cdms')
+  async executeCommand(operation: FastbootLiteralCommand): Promise<void> {
+    const namespace = operation.namespace
+    const command = validateArgument(operation.command, 'Fastboot command')
+    const args = operation.args.map((argument) => validateArgument(argument, 'Fastboot 參數'))
+    if (namespace === 'generic' && command === 'getvar' && args.length === 1) {
+      await this.getVariable(args[0] ?? '')
+      return
+    }
+    const rawCommand = [namespace === 'generic' ? '' : namespace, command, ...args]
+      .filter(Boolean)
+      .join(' ')
+    if (new TextEncoder().encode(rawCommand).byteLength > FASTBOOT_PROTOCOL_COMMAND_BYTES) {
+      throw new FastbootTransportError('invalid-argument', 'Fastboot command 超過 protocol 長度。')
+    }
+    await this.runRestrictedCommand(rawCommand)
   }
 
   async waitForDisconnect(): Promise<void> {

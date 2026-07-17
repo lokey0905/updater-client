@@ -51,11 +51,11 @@ const localError = ref<string | null>(null)
 const canCancel = computed(() =>
   ['inspecting', 'extracting', 'flashing', 'waiting-reconnect'].includes(state.value)
 )
-const oemOperations = computed(
+const highRiskOperations = computed(
   () =>
     activeResolvedPlan.value?.operations.filter(
-      (operation): operation is Extract<XiaomiFlashOperation, { type: 'oem' }> =>
-        operation.type === 'oem'
+      (operation): operation is Extract<XiaomiFlashOperation, { type: 'fastboot-command' }> =>
+        operation.type === 'fastboot-command' && operation.risk !== 'read-only'
     ) ?? []
 )
 
@@ -63,7 +63,9 @@ function operationLabel(operation: XiaomiFlashOperation | null): string {
   if (!operation) return '尚未開始'
   if ('partition' in operation) return `${operation.type} ${operation.partition}`
   if (operation.type === 'reboot') return `reboot ${operation.target}`
-  if (operation.type === 'oem' || operation.type === 'flashing') return operation.rawCommand
+  if (operation.type === 'fastboot-command') {
+    return operation.rawCommand
+  }
   return operation.type
 }
 
@@ -398,19 +400,21 @@ onBeforeUnmount(() => store.reset())
         >
           #{{ index + 1 }} {{ operationLabel(operation) }}
           <span v-if="operation.type === 'flash'"> ← {{ operation.archivePath }}</span>
-          <span v-if="operation.type === 'oem'"> — {{ operation.rawCommand }}</span>
+          <span v-if="operation.type === 'fastboot-command'">
+            — {{ operation.rawCommand }} [{{ operation.risk }}]
+          </span>
         </li>
       </ol>
       <label
-        v-if="activeResolvedPlan.operations.some((operation) => operation.type === 'oem')"
+        v-if="highRiskOperations.length"
         class="mt-4 flex items-start gap-3 rounded-xl border border-amber-400 bg-amber-50 p-4 text-sm dark:border-amber-700 dark:bg-amber-950/50"
       >
         <input v-model="vendorCommandConfirmed" class="mt-1" type="checkbox" />
         <span>
-          我確認依選定 ROM 的 canonical flash_all.bat 原始順序執行下列 OEM 指令。這些指令會顯示在
-          ResolvedFlashPlan，且任何 FAIL、timeout 或斷線都會立即停止。
+          我確認依選定 ROM 的 canonical flash_all.bat 原始順序執行下列高風險 literal Fastboot
+          指令。這些指令會顯示在 ResolvedFlashPlan，且任何 FAIL、timeout 或斷線都會立即停止。
           <strong
-            v-for="operation in oemOperations"
+            v-for="operation in highRiskOperations"
             :key="`${operation.sourceLine}-${operation.rawCommand}`"
             class="mt-1 block font-mono"
           >
@@ -424,11 +428,7 @@ onBeforeUnmount(() => store.reset())
       </label>
       <button
         class="mt-4 rounded-xl bg-red-700 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
-        :disabled="
-          !startConfirmed ||
-          (activeResolvedPlan.operations.some((operation) => operation.type === 'oem') &&
-            !vendorCommandConfirmed)
-        "
+        :disabled="!startConfirmed || (highRiskOperations.length > 0 && !vendorCommandConfirmed)"
         type="button"
         @click="startFlashing"
       >

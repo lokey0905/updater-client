@@ -32,6 +32,13 @@ function errorCategory(error: unknown): string {
   return error instanceof FastbootTransportError ? error.code : 'unknown'
 }
 
+function isLockOperation(operation: XiaomiResolvedFlashOperation): boolean {
+  return (
+    operation.type === 'lock-bootloader' ||
+    (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
+  )
+}
+
 function logEntry(
   operation: XiaomiResolvedFlashOperation,
   operationIndex: number,
@@ -40,7 +47,7 @@ function logEntry(
   error: unknown = null
 ): XiaomiFlashLogEntry {
   const operationSource =
-    operation.type === 'oem'
+    operation.type === 'fastboot-command'
       ? { sourceScript: operation.sourceScript, sourceLine: operation.sourceLine }
       : 'source' in operation && operation.source
         ? {
@@ -69,12 +76,12 @@ export class XiaomiFlashExecutor {
     options: XiaomiFlashExecutorCallbacks & { signal?: AbortSignal } = {}
   ): Promise<XiaomiFlashLogEntry[]> {
     const logs: XiaomiFlashLogEntry[] = []
-    const lockIndex = plan.operations.findIndex((operation) => operation.type === 'lock-bootloader')
+    const lockIndex = plan.operations.findIndex(isLockOperation)
     const mainOperations = plan.operations
       .map((operation, originalIndex) => ({ operation, originalIndex }))
       .filter(
         ({ operation, originalIndex }) =>
-          operation.type !== 'lock-bootloader' && (lockIndex < 0 || originalIndex < lockIndex)
+          !isLockOperation(operation) && (lockIndex < 0 || originalIndex < lockIndex)
       )
 
     for (let index = 0; index < mainOperations.length; index += 1) {
@@ -123,12 +130,17 @@ export class XiaomiFlashExecutor {
 
   async executeLock(
     transport: FastbootTransport,
-    operation: Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>,
+    operation:
+      | Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>
+      | Extract<XiaomiResolvedFlashOperation, { type: 'fastboot-command' }>,
     originalIndex: number,
     onLog?: (entry: XiaomiFlashLogEntry) => void
   ): Promise<XiaomiFlashLogEntry[]> {
-    const command = operation.command.trim().toLowerCase()
-    if (command !== 'flashing lock' && command !== 'oem lock') {
+    const command =
+      operation.type === 'fastboot-command'
+        ? operation.rawCommand.trim().toLowerCase()
+        : operation.command.trim().toLowerCase()
+    if (!isLockOperation(operation)) {
       throw new XiaomiFlashExecutionError('重新鎖定命令不在允許清單內。', originalIndex)
     }
     const logs: XiaomiFlashLogEntry[] = []
@@ -137,7 +149,14 @@ export class XiaomiFlashExecutor {
     logs.push(started)
     onLog?.(started)
     try {
-      await transport.lockBootloader(command)
+      if (operation.type === 'fastboot-command') {
+        await transport.executeCommand(operation)
+      } else {
+        if (command !== 'flashing lock' && command !== 'oem lock') {
+          throw new XiaomiFlashExecutionError('不允許的 Bootloader 鎖定命令。', originalIndex)
+        }
+        await transport.lockBootloader(command)
+      }
       const success = logEntry(operation, originalIndex, 'success', performance.now() - startedAt)
       logs.push(success)
       onLog?.(success)
@@ -161,7 +180,11 @@ export class XiaomiFlashExecutor {
     plan: ResolvedXiaomiFlashPlan,
     onLog?: (entry: XiaomiFlashLogEntry) => void
   ): Promise<XiaomiFlashLogEntry[]> {
-    const lockIndex = plan.operations.findIndex((operation) => operation.type === 'lock-bootloader')
+    let lockIndex = -1
+    for (let index = 0; index < plan.operations.length; index += 1) {
+      const operation = plan.operations[index]
+      if (operation && isLockOperation(operation)) lockIndex = index
+    }
     if (lockIndex < 0) return []
     const logs: XiaomiFlashLogEntry[] = []
     for (let index = lockIndex + 1; index < plan.operations.length; index += 1) {
@@ -216,13 +239,11 @@ export class XiaomiFlashExecutor {
       }
       case 'lock-bootloader':
         throw new Error('Lock operation 不可出現在主要刷寫流程。')
-      case 'oem':
-        if (operation.command !== 'cdms' || operation.args.length > 0) {
-          throw new Error(`OEM 指令不在受限執行 allowlist：${operation.rawCommand}`)
+      case 'fastboot-command':
+        if (operation.risk === 'bootloader-lock') {
+          throw new Error('Bootloader lock 不可出現在主要刷寫流程。')
         }
-        return transport.executeOemCdms()
-      case 'flashing':
-        throw new Error(`flashing 指令不可在主要操作序列執行：${operation.rawCommand}`)
+        return transport.executeCommand(operation)
     }
   }
 }

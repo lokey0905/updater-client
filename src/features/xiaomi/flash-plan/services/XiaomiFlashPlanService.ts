@@ -89,14 +89,14 @@ function calculateEffects(operations: XiaomiFlashOperation[]): XiaomiFlashPlan['
     locksBootloader: flattened.some(
       (operation) =>
         operation.type === 'lock-bootloader' ||
-        (operation.type === 'oem' && operation.command === 'lock')
+        (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
     ),
     changesSlot: flattened.some((operation) => operation.type === 'set-active'),
     requiresFastbootd: flattened.some(
       (operation) => operation.type === 'reboot' && operation.target === 'fastboot'
     ),
     flashesCriticalPartitions: partitions.some((partition) => CRITICAL_PARTITIONS.test(partition)),
-    containsVendorCommands: flattened.some((operation) => operation.type === 'oem')
+    containsVendorCommands: flattened.some((operation) => operation.type === 'fastboot-command')
   }
 }
 
@@ -114,7 +114,7 @@ function operationSourceRange(entry: ScriptSemanticDiffWarning['batch']): {
 } {
   if (!entry) return { start: 0, end: 0 }
   const operation = entry.operation
-  if (operation.type === 'oem') {
+  if (operation.type === 'fastboot-command') {
     return { start: operation.sourceLine, end: operation.sourceLine }
   }
   if ('sourceScript' in operation && 'sourceLineStart' in operation) {
@@ -178,8 +178,7 @@ function shellReviewIssues(shell: ParsedXiaomiFlashScript): XiaomiScriptIssue[] 
       (issue) =>
         issue.blocking &&
         issue.classification !== 'opaque-fastboot-vendor' &&
-        !issue.blockType?.startsWith('oem-') &&
-        issue.blockType !== 'xiaomi-oem-cdms'
+        !issue.blockType?.startsWith('oem-')
     )
     .map((issue) => ({
       ...issue,
@@ -196,26 +195,32 @@ function createVendorCommandWarnings(
   script: ParsedXiaomiFlashScript
 ): XiaomiVendorCommandWarning[] {
   return script.operations.flatMap((operation) => {
-    if (operation.type !== 'oem') return []
+    if (operation.type !== 'fastboot-command') return []
     const policyIssue = script.issues.find(
       (issue) =>
         issue.sourceLineStart === operation.sourceLine &&
         (issue.classification === 'opaque-fastboot-vendor' ||
           issue.blockType?.startsWith('oem-') ||
-          issue.blockType === 'xiaomi-oem-cdms')
+          issue.blockType?.startsWith('flashing-') ||
+          issue.blockType?.startsWith('fastboot-'))
     )
     if (!policyIssue) return []
     return [
       {
-        operationKey: ['vendor-command', 'oem', operation.command, ...operation.args].join(':'),
+        operationKey: [
+          'vendor-command',
+          operation.namespace,
+          operation.command,
+          ...operation.args
+        ].join(':'),
         command: operation.command,
         args: [...operation.args],
         rawCommand: operation.rawCommand,
         sourceScript: operation.sourceScript,
         sourceLine: operation.sourceLine,
-        severity: 'high' as const,
+        severity: operation.risk === 'read-only' ? ('warning' as const) : ('high' as const),
         blocking: policyIssue.blocking,
-        requiresConfirmation: operation.command === 'cdms' && !policyIssue.blocking,
+        requiresConfirmation: operation.risk !== 'read-only' && !policyIssue.blocking,
         reason: policyIssue.reason
       }
     ]
@@ -226,7 +231,8 @@ function isVendorPolicyIssue(issue: XiaomiScriptIssue): boolean {
   return (
     issue.classification === 'opaque-fastboot-vendor' ||
     Boolean(issue.blockType?.startsWith('oem-')) ||
-    issue.blockType === 'xiaomi-oem-cdms'
+    Boolean(issue.blockType?.startsWith('flashing-')) ||
+    Boolean(issue.blockType?.startsWith('fastboot-'))
   )
 }
 
@@ -274,19 +280,6 @@ export class XiaomiFlashPlanService {
           reason: '缺少 canonical flash_all*.bat；SH 只能用於差異檢視，不能成為執行來源。'
         })
       }
-      if (this.policyMode === 'miflash-compatibility' && mode === 'clean-all-and-lock') {
-        issues.push({
-          classification: 'unsupported-batch-command',
-          sourceScript: canonical.sourceScript,
-          sourceLineStart: 0,
-          sourceLineEnd: 0,
-          rawLines: [canonical.sourceScript],
-          severity: 'blocking',
-          blocking: true,
-          reason: 'MiFlash 相容模式的 clean-all-and-lock 在完整實體刷寫驗證前維持停用。'
-        })
-      }
-
       const referencedFiles = [...new Set(canonical.referencedFiles)]
       const missingFiles = referencedFiles.filter(
         (reference) => !archiveContainsReference(inspection, canonical.sourceScript, reference)
@@ -346,6 +339,7 @@ export class XiaomiFlashPlanService {
             }))
           ],
           ignoredLines: canonical.ignoredLines,
+          lineClassifications: canonical.lineClassifications ?? [],
           expectedProducts,
           shellDiff,
           effects: calculateEffects(canonical.operations),

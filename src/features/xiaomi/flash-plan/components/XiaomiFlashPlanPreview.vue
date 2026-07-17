@@ -88,6 +88,18 @@ function blockingIssues(plan: XiaomiFlashPlan) {
 function crossPlatformWarnings(plan: XiaomiFlashPlan) {
   return plan.issues.filter((issue) => issue.classification === 'script-semantic-difference')
 }
+
+function oemCommandCount(plan: XiaomiFlashPlan): number {
+  return flattenOperations(plan.operations).filter(
+    (operation) => operation.type === 'fastboot-command' && operation.namespace === 'oem'
+  ).length
+}
+
+function parserEvidence(plan: XiaomiFlashPlan) {
+  return (plan.lineClassifications ?? []).filter(
+    (entry) => entry.classification !== 'device-operation'
+  )
+}
 </script>
 
 <template>
@@ -203,12 +215,12 @@ function crossPlatformWarnings(plan: XiaomiFlashPlan) {
               <dd>{{ blockingIssues(card.plan).length }}</dd>
             </div>
             <div>
-              <dt class="text-black/50 dark:text-white/50">Cross-platform script warnings</dt>
-              <dd>{{ crossPlatformWarnings(card.plan).length }}</dd>
+              <dt class="text-black/50 dark:text-white/50">OEM command</dt>
+              <dd>{{ oemCommandCount(card.plan) }}</dd>
             </div>
             <div>
-              <dt class="text-black/50 dark:text-white/50">Vendor command warnings</dt>
-              <dd>{{ card.plan.vendorCommandWarnings.length }}</dd>
+              <dt class="text-black/50 dark:text-white/50">Slot effect</dt>
+              <dd>{{ card.plan.effects.changesSlot ? '會變更' : '不變更' }}</dd>
             </div>
             <div>
               <dt class="text-black/50 dark:text-white/50">遺失 image</dt>
@@ -230,94 +242,118 @@ function crossPlatformWarnings(plan: XiaomiFlashPlan) {
             }}
           </p>
           <details
-            v-if="visibleIssues(card.plan).length"
-            class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+            v-if="
+              visibleIssues(card.plan).length ||
+              crossPlatformWarnings(card.plan).length ||
+              card.plan.vendorCommandWarnings.length ||
+              parserEvidence(card.plan).length
+            "
+            class="mt-3 rounded-xl border border-black/10 p-3 text-xs dark:border-white/10"
           >
-            <summary class="cursor-pointer font-medium">
-              查看腳本解析與差異（{{ visibleIssues(card.plan).length }}）
-            </summary>
-            <ol class="mt-2 max-h-52 space-y-2 overflow-auto pl-4">
-              <li
-                v-for="issue in visibleIssues(card.plan).slice(0, 12)"
-                :key="`${issue.sourceScript}-${issue.sourceLineStart}-${issue.blockType}-${issue.reason}`"
-              >
-                <span class="font-medium">[{{ issue.severity }}] {{ issue.reason }}</span>
-                <span class="mt-0.5 block opacity-75">
-                  {{ issue.sourceScript }}：第 {{ issue.sourceLineStart || '—' }}–{{
-                    issue.sourceLineEnd || '—'
+            <summary class="cursor-pointer font-medium">進階腳本詳細資料</summary>
+            <div v-if="parserEvidence(card.plan).length" class="mt-3">
+              <p class="font-medium">Recognized guards / ignored host lines</p>
+              <ul class="mt-2 max-h-40 space-y-1 overflow-auto">
+                <li
+                  v-for="entry in parserEvidence(card.plan).slice(0, 20)"
+                  :key="`${entry.sourceScript}-${entry.sourceLineStart}-${entry.classification}`"
+                >
+                  [{{ entry.classification }}] {{ entry.sourceScript }} #{{
+                    entry.sourceLineStart
+                  }}–{{ entry.sourceLineEnd }}：{{ entry.reason }}
+                </li>
+              </ul>
+            </div>
+            <details
+              v-if="visibleIssues(card.plan).length"
+              class="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+            >
+              <summary class="cursor-pointer font-medium">
+                查看腳本解析與差異（{{ visibleIssues(card.plan).length }}）
+              </summary>
+              <ol class="mt-2 max-h-52 space-y-2 overflow-auto pl-4">
+                <li
+                  v-for="issue in visibleIssues(card.plan).slice(0, 12)"
+                  :key="`${issue.sourceScript}-${issue.sourceLineStart}-${issue.blockType}-${issue.reason}`"
+                >
+                  <span class="font-medium">[{{ issue.severity }}] {{ issue.reason }}</span>
+                  <span class="mt-0.5 block opacity-75">
+                    {{ issue.sourceScript }}：第 {{ issue.sourceLineStart || '—' }}–{{
+                      issue.sourceLineEnd || '—'
+                    }}
+                    行
+                  </span>
+                  <code class="mt-0.5 block break-all opacity-75">{{
+                    issue.rawLines.join('\n')
+                  }}</code>
+                </li>
+              </ol>
+              <p v-if="visibleIssues(card.plan).length > 12" class="mt-2 opacity-75">
+                另有 {{ visibleIssues(card.plan).length - 12 }} 筆未展開。
+              </p>
+            </details>
+            <div
+              v-if="crossPlatformWarnings(card.plan).length"
+              class="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+            >
+              <p class="font-medium">
+                Cross-platform script warnings：{{ crossPlatformWarnings(card.plan).length }}（最高
+                {{ card.plan.shellDiff.severity }}）
+              </p>
+              <p class="mt-1">
+                執行來源固定為 canonical BAT；SH 只供人工審查，不會增加、刪除或重新排序 BAT
+                execution plan。
+              </p>
+              <ul class="mt-2 space-y-1">
+                <li
+                  v-for="warning in crossPlatformWarnings(card.plan).slice(0, 12)"
+                  :key="`${warning.sourceScript}-${warning.sourceLineStart}-${warning.blockType}`"
+                >
+                  [{{ warning.severity }}] {{ warning.semanticClassification ?? 'summary' }}：{{
+                    warning.reason
                   }}
-                  行
-                </span>
-                <code class="mt-0.5 block break-all opacity-75">{{
-                  issue.rawLines.join('\n')
-                }}</code>
-              </li>
-            </ol>
-            <p v-if="visibleIssues(card.plan).length > 12" class="mt-2 opacity-75">
-              另有 {{ visibleIssues(card.plan).length - 12 }} 筆未展開。
-            </p>
+                </li>
+              </ul>
+              <ul class="mt-2 space-y-1 font-mono">
+                <li
+                  v-for="entry in card.plan.shellDiff.onlyInBatch"
+                  :key="`bat-${entry.index}-${entry.key}`"
+                >
+                  僅 BAT #{{ entry.index + 1 }}：{{ getXiaomiOperationKey(entry.operation) }}
+                </li>
+                <li
+                  v-for="entry in card.plan.shellDiff.onlyInShell"
+                  :key="`sh-${entry.index}-${entry.key}`"
+                >
+                  僅 SH #{{ entry.index + 1 }}：{{ getXiaomiOperationKey(entry.operation) }}
+                </li>
+                <li
+                  v-for="entry in card.plan.shellDiff.reordered.slice(0, 8)"
+                  :key="`order-${entry.key}`"
+                >
+                  順序：{{ entry.key }}（BAT #{{ entry.batchIndex + 1 }}／SH #{{
+                    entry.shellIndex + 1
+                  }}）
+                </li>
+              </ul>
+            </div>
+            <div
+              v-if="card.plan.vendorCommandWarnings.length"
+              class="mt-3 rounded-xl border border-orange-300 bg-orange-50 p-3 text-xs text-orange-950 dark:border-orange-700 dark:bg-orange-950 dark:text-orange-100"
+            >
+              <p class="font-medium">
+                Vendor command warnings：{{ card.plan.vendorCommandWarnings.length }}
+              </p>
+              <ul class="mt-2 space-y-1">
+                <li
+                  v-for="warning in card.plan.vendorCommandWarnings"
+                  :key="`${warning.operationKey}-${warning.sourceScript}-${warning.sourceLine}`"
+                >
+                  [{{ warning.severity }}] {{ warning.rawCommand }}：{{ warning.reason }}
+                </li>
+              </ul>
+            </div>
           </details>
-          <div
-            v-if="crossPlatformWarnings(card.plan).length"
-            class="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
-          >
-            <p class="font-medium">
-              Cross-platform script warnings：{{ crossPlatformWarnings(card.plan).length }}（最高
-              {{ card.plan.shellDiff.severity }}）
-            </p>
-            <p class="mt-1">
-              執行來源固定為 canonical BAT；SH 只供人工審查，不會增加、刪除或重新排序 BAT execution
-              plan。
-            </p>
-            <ul class="mt-2 space-y-1">
-              <li
-                v-for="warning in crossPlatformWarnings(card.plan).slice(0, 12)"
-                :key="`${warning.sourceScript}-${warning.sourceLineStart}-${warning.blockType}`"
-              >
-                [{{ warning.severity }}] {{ warning.semanticClassification ?? 'summary' }}：{{
-                  warning.reason
-                }}
-              </li>
-            </ul>
-            <ul class="mt-2 space-y-1 font-mono">
-              <li
-                v-for="entry in card.plan.shellDiff.onlyInBatch"
-                :key="`bat-${entry.index}-${entry.key}`"
-              >
-                僅 BAT #{{ entry.index + 1 }}：{{ getXiaomiOperationKey(entry.operation) }}
-              </li>
-              <li
-                v-for="entry in card.plan.shellDiff.onlyInShell"
-                :key="`sh-${entry.index}-${entry.key}`"
-              >
-                僅 SH #{{ entry.index + 1 }}：{{ getXiaomiOperationKey(entry.operation) }}
-              </li>
-              <li
-                v-for="entry in card.plan.shellDiff.reordered.slice(0, 8)"
-                :key="`order-${entry.key}`"
-              >
-                順序：{{ entry.key }}（BAT #{{ entry.batchIndex + 1 }}／SH #{{
-                  entry.shellIndex + 1
-                }}）
-              </li>
-            </ul>
-          </div>
-          <div
-            v-if="card.plan.vendorCommandWarnings.length"
-            class="mt-3 rounded-xl border border-orange-300 bg-orange-50 p-3 text-xs text-orange-950 dark:border-orange-700 dark:bg-orange-950 dark:text-orange-100"
-          >
-            <p class="font-medium">
-              Vendor command warnings：{{ card.plan.vendorCommandWarnings.length }}
-            </p>
-            <ul class="mt-2 space-y-1">
-              <li
-                v-for="warning in card.plan.vendorCommandWarnings"
-                :key="`${warning.operationKey}-${warning.sourceScript}-${warning.sourceLine}`"
-              >
-                [{{ warning.severity }}] {{ warning.rawCommand }}：{{ warning.reason }}
-              </li>
-            </ul>
-          </div>
           <button
             class="mt-3 w-full rounded-xl border border-black/15 px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/20"
             :disabled="!card.plan.executable"

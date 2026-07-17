@@ -72,11 +72,11 @@ Directory handle、file handle 與 writable 只存在 runtime service／method s
 
 `src/features/xiaomi/package/` 使用 `File.stream()`、`DecompressionStream` 與逐塊 TAR reader。Reader 支援 USTAR、PAX path、GNU long name 與 512-byte alignment；拒絕 traversal、絕對路徑、Windows drive path、link、重複 path 與不合理大小。第一次掃描只將六種 `flash_all` 小型腳本讀入記憶體，大型 image 只保留 path 與 size。
 
-`src/features/xiaomi/flash-plan/` 採「literal operation extraction + known guard recognizer」，不是 CMD 或 shell interpreter。`flash_all*.bat` 是唯一 canonical execution source；product、anti-rollback 與 CRC 必須通過完整模板 recognizer，已辨識區塊會記錄 source range 並從逐行 unsupported 檢查中消耗。SH 只產生 semantic diff 與警告，不會重排、刪除或取代 BAT operation。未知控制流程、未知 Fastboot/OEM、遺失 image 或缺少 product assertion 仍使 `executable=false`。
+`src/features/xiaomi/flash-plan/` 採「permissive literal operation extraction + known guard recognizer」，不是 CMD 或 shell interpreter。`flash_all*.bat` 是唯一 canonical execution source；product、anti-rollback 與 CRC 必須通過完整模板 recognizer，已辨識區塊會記錄 source range 並從逐行 unsupported 檢查中消耗。SH 只產生 semantic diff 與警告，不會重排、刪除或取代 BAT operation。純顯示／錯誤訊息與不影響裝置操作的主機行只記錄 warning；動態裝置參數、會改變裝置操作的未解析控制流程、必要主機執行、遺失 image 或缺少 product assertion 才使 `executable=false`。
 
-Preflight 讀取 product、anti 與 crc 後才展開 conditional，建立 frozen `ResolvedFlashPlan` 與穩定 resolution hash。UI 顯示完整最終操作清單並記錄使用者確認的 hash；executor 開始前不會再查詢 crc、重新解析腳本或更動 operation list。OEM 使用獨立 typed operation；目前 transport 只公開精確的 `executeOemCdms()`，沒有 raw Fastboot/OEM API。
+Preflight 讀取 product、anti 與 crc 後才展開 conditional，建立 frozen `ResolvedFlashPlan` 與穩定 resolution hash。UI 顯示完整最終操作清單並記錄使用者確認的 hash；executor 開始前不會再查詢 crc、重新解析腳本或更動 operation list。所有純字面 OEM 與其他可由 fastboot.js `runCommand()` 表達的命令都轉為 immutable typed operation；adapter 只接受分離後的 namespace、command 與 literal args，沒有任意 raw Fastboot/OEM 輸入 UI。
 
-`format` 與 `wipe` 保留原始 typed semantics，不互相轉換。由於 fastboot.js 1.1.6 沒有已在本專案完成實體驗證的通用 host-side 映射，preflight 與 `WebUsbFastbootTransport` 現階段都拒絕執行這兩類操作；preview 仍會如實呈現。
+`format` 與 `wipe` 保留原始 typed semantics，不互相轉換。Parser 不因其風險永久阻止；它們會連同 erase、unlock、EDL、userdata／metadata wipe 與 critical partition 標記為高風險，只有 `VITE_ENABLE_EXPERIMENTAL_FLASHING=true` 的建置才顯示實體執行 UI，最終確認畫面仍會列出 canonical BAT 的精確順序與效果。
 
 ## Fastboot adapter 與執行工作階段
 

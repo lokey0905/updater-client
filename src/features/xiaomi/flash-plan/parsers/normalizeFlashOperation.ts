@@ -580,10 +580,7 @@ export function parseXiaomiScriptLines(
       })
       continue
     }
-    if (
-      (verb === 'flashing' && args[1]?.toLowerCase() === 'lock' && args.length === 2) ||
-      (verb === 'oem' && args[1]?.toLowerCase() === 'lock' && args.length === 2)
-    ) {
+    if (verb === 'flashing' && args[1]?.toLowerCase() === 'lock' && args.length === 2) {
       context.operations.push({
         type: 'lock-bootloader',
         command: args.join(' ').toLowerCase(),
@@ -591,12 +588,36 @@ export function parseXiaomiScriptLines(
       })
       continue
     }
-    if (verb === 'oem' && args[1]?.toLowerCase() === 'cdms' && args.length === 2) {
+    if (verb === 'oem') {
+      const command = args[1]?.toLowerCase()
+      const commandArgs = args.slice(2)
+      if (
+        !command ||
+        !/^[a-z0-9._:+-]+$/i.test(command) ||
+        commandArgs.some((argument) => !/^[a-z0-9._:+-]+$/i.test(argument))
+      ) {
+        addBlockingIssue(context, lineNumber, originalLine, 'OEM 指令含有動態或不安全參數。')
+        continue
+      }
+      const risk =
+        command === 'device-info'
+          ? ('read-only' as const)
+          : command === 'cdms'
+            ? ('vendor-state-change' as const)
+            : command === 'lock'
+              ? ('bootloader-lock' as const)
+              : command === 'unlock' || command === 'unlock-go'
+                ? ('bootloader-unlock' as const)
+                : command === 'edl'
+                  ? ('mode-transition' as const)
+                  : ('opaque-vendor' as const)
       context.operations.push({
-        type: 'oem',
-        command: 'cdms',
-        args: [],
-        rawCommand: 'oem cdms',
+        type: 'fastboot-command',
+        namespace: 'oem',
+        command,
+        args: Object.freeze(commandArgs),
+        rawCommand: ['oem', command, ...commandArgs].join(' '),
+        risk,
         sourceScript,
         sourceLine: lineNumber
       })
@@ -608,19 +629,29 @@ export function parseXiaomiScriptLines(
         rawLines: [originalLine],
         severity: 'high',
         blocking: false,
-        reason: 'canonical BAT 中精確的 oem cdms 需要使用者單獨確認後才可執行。',
-        blockType: 'xiaomi-oem-cdms'
+        reason: `SH 中的 literal OEM 指令已解析為 ${risk} 裝置操作。`,
+        blockType: `oem-${command}`
       })
       continue
     }
-    if (verb === 'flashing' && args[1]?.toLowerCase() === 'unlock') {
-      addBlockingIssue(
-        context,
-        lineNumber,
-        originalLine,
-        '計畫不允許自動解鎖 Bootloader',
-        'unknown-fastboot-command'
-      )
+    if (verb === 'flashing') {
+      const command = args[1]?.toLowerCase()
+      const commandArgs = args.slice(2)
+      if (!command || commandArgs.some((argument) => !/^[a-z0-9._:+-]+$/i.test(argument))) {
+        addBlockingIssue(context, lineNumber, originalLine, 'flashing 指令含有動態參數。')
+        continue
+      }
+      const risk = command.includes('unlock') ? 'bootloader-unlock' : 'opaque-vendor'
+      context.operations.push({
+        type: 'fastboot-command',
+        namespace: 'flashing',
+        command,
+        args: Object.freeze(commandArgs),
+        rawCommand: ['flashing', command, ...commandArgs].join(' '),
+        risk,
+        sourceScript,
+        sourceLine: lineNumber
+      })
       continue
     }
     addBlockingIssue(

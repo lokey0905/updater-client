@@ -100,10 +100,12 @@ function vendorPlan(): XiaomiFlashPlan {
     operations: [
       { type: 'assert-product', allowedProducts: ['sea'] },
       {
-        type: 'oem',
+        type: 'fastboot-command',
+        namespace: 'oem',
         command: 'cdms',
         args: [],
         rawCommand: 'oem cdms',
+        risk: 'vendor-state-change',
         sourceScript: 'sea/flash_all.bat',
         sourceLine: 20
       },

@@ -1,4 +1,5 @@
 import type {
+  FastbootLiteralCommand,
   FastbootLockCommand,
   FastbootTransport,
   FlashProgress
@@ -81,8 +82,11 @@ export class MockFastbootTransport implements FastbootTransport {
     return this.record(`lock:${command}`)
   }
 
-  executeOemCdms(): Promise<void> {
-    return this.record('oem cdms')
+  executeCommand(operation: FastbootLiteralCommand): Promise<void> {
+    const namespace = operation.namespace === 'generic' ? '' : `${operation.namespace} `
+    return this.record(
+      `${namespace}${operation.command}${operation.args.length ? ` ${operation.args.join(' ')}` : ''}`
+    )
   }
 
   private record(value: string): Promise<void> {

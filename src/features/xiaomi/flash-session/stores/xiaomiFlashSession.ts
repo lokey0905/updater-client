@@ -43,6 +43,17 @@ import type {
   UnverifiedRomAcknowledgements
 } from '../types'
 
+function isBootloaderLockOperation(operation: XiaomiResolvedFlashOperation): boolean {
+  return (
+    operation.type === 'lock-bootloader' ||
+    (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
+  )
+}
+
+function requiresHighRiskCommandConfirmation(operation: XiaomiResolvedFlashOperation): boolean {
+  return operation.type === 'fastboot-command' && operation.risk !== 'read-only'
+}
+
 export interface XiaomiFlashSessionDependencies {
   runtime: XiaomiFlashRuntimeSession
   preflight: XiaomiFastbootPreflightService
@@ -302,10 +313,10 @@ export function createXiaomiFlashSessionStore(
         return
       }
       if (
-        plan.operations.some((operation) => operation.type === 'oem') &&
+        plan.operations.some(requiresHighRiskCommandConfirmation) &&
         !vendorCommandConfirmed.value
       ) {
-        fail('必須單獨確認 canonical BAT 中的 Xiaomi oem cdms。')
+        fail('必須單獨確認 canonical BAT 中的高風險 literal Fastboot 指令。')
         return
       }
       const policy = evaluateRomFlashPolicy({
@@ -321,9 +332,7 @@ export function createXiaomiFlashSessionStore(
       const controller = new AbortController()
       activeController = controller
       logs.value = []
-      const lockIndex = plan.operations.findIndex(
-        (operation) => operation.type === 'lock-bootloader'
-      )
+      const lockIndex = plan.operations.findIndex(isBootloaderLockOperation)
       execution.value = {
         ...idleExecutionProgress(),
         totalOperations: lockIndex < 0 ? plan.operations.length : lockIndex,
@@ -352,7 +361,7 @@ export function createXiaomiFlashSessionStore(
           onReconnectRequired: waitForReconnect
         })
         if (activeController !== controller) return
-        state.value = plan.operations.some((operation) => operation.type === 'lock-bootloader')
+        state.value = plan.operations.some(isBootloaderLockOperation)
           ? 'awaiting-lock-confirmation'
           : 'completed'
       } catch (error: unknown) {
@@ -412,16 +421,9 @@ export function createXiaomiFlashSessionStore(
       }
       const locks = plan.operations
         .map((operation, index) => ({ operation, index }))
-        .filter(
-          (
-            item
-          ): item is {
-            operation: Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>
-            index: number
-          } => item.operation.type === 'lock-bootloader'
-        )
-      if (locks.length !== 1 || !locks[0]) {
-        fail('FlashPlan 的重新鎖定操作數量不正確。')
+        .filter((item) => isBootloaderLockOperation(item.operation))
+      if (locks.length === 0) {
+        fail('FlashPlan 缺少重新鎖定操作。')
         return
       }
 
@@ -435,12 +437,16 @@ export function createXiaomiFlashSessionStore(
         ) {
           throw new Error('重新鎖定前的 product 再次檢查未通過。')
         }
-        await executor.executeLock(
-          runtime.getTransport(),
-          locks[0].operation,
-          locks[0].index,
-          appendLog
-        )
+        for (const lock of locks) {
+          await executor.executeLock(
+            runtime.getTransport(),
+            lock.operation as
+              | Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>
+              | Extract<XiaomiResolvedFlashOperation, { type: 'fastboot-command' }>,
+            lock.index,
+            appendLog
+          )
+        }
         await executor.executePostLock(runtime.getTransport(), plan, appendLog)
         state.value = 'completed'
         errorMessage.value = null
@@ -493,7 +499,7 @@ export function createXiaomiFlashSessionStore(
         errorMessage.value = '最終操作清單已變更，請重新確認 ResolvedFlashPlan。'
         return
       }
-      const containsVendorCommand = plan.operations.some((operation) => operation.type === 'oem')
+      const containsVendorCommand = plan.operations.some(requiresHighRiskCommandConfirmation)
       confirmedResolutionHash.value = resolutionHash
       vendorCommandConfirmed.value = containsVendorCommand ? confirmVendorCommand : false
       errorMessage.value = null

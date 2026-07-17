@@ -181,35 +181,47 @@ describe('Xiaomi MiFlash compatibility dialect', () => {
     )
   })
 
-  it('parses exact oem cdms but blocks variants and arbitrary OS commands', () => {
+  it('parses every literal OEM command and blocks only dynamic OEM input', () => {
     const exact = new XiaomiBatchParser().parse('flash_all.bat', 'fastboot %* oem cdms', {
       policyMode: 'miflash-compatibility'
     })
     expect(exact.operations).toContainEqual(
-      expect.objectContaining({ type: 'oem', command: 'cdms', rawCommand: 'oem cdms' })
+      expect.objectContaining({
+        type: 'fastboot-command',
+        namespace: 'oem',
+        command: 'cdms',
+        rawCommand: 'oem cdms',
+        risk: 'vendor-state-change'
+      })
     )
     expect(exact.unsupportedLines).toEqual([])
 
-    for (const line of [
-      'fastboot oem cdms2',
-      'fastboot oem cdms anything',
-      'fastboot oem %command%',
-      'powershell -File flash.ps1',
-      'cmd /c flash.bat',
-      'curl https://example.com',
-      'certutil -decode image.txt image.img',
-      'call other.bat',
-      'fastboot flashing unlock'
-    ]) {
-      expect(
-        new XiaomiBatchParser().parse('flash_all.bat', line, {
-          policyMode: 'miflash-compatibility'
-        }).unsupportedLines
-      ).toHaveLength(1)
+    const literalCommands: Array<[string, string]> = [
+      ['fastboot oem device-info', 'read-only'],
+      ['fastboot oem cdms2', 'opaque-vendor'],
+      ['fastboot oem cdms anything', 'vendor-state-change'],
+      ['fastboot oem lock', 'bootloader-lock'],
+      ['fastboot oem unlock-go', 'bootloader-unlock'],
+      ['fastboot oem edl', 'mode-transition']
+    ]
+    for (const [line, risk] of literalCommands) {
+      const parsed = new XiaomiBatchParser().parse('flash_all.bat', line, {
+        policyMode: 'miflash-compatibility'
+      })
+      expect(parsed.operations).toContainEqual(
+        expect.objectContaining({ type: 'fastboot-command', namespace: 'oem', risk })
+      )
+      expect(parsed.unsupportedLines).toEqual([])
     }
+
+    expect(
+      new XiaomiBatchParser().parse('flash_all.bat', 'fastboot oem %command%', {
+        policyMode: 'miflash-compatibility'
+      }).unsupportedLines
+    ).toHaveLength(1)
   })
 
-  it('retains literal operation order even when flashing and OEM policy blocks execution', () => {
+  it('retains literal erase, format, slot, reboot, flashing and OEM order', () => {
     const parsed = new XiaomiBatchParser().parse(
       'flash_all.bat',
       [
@@ -228,16 +240,17 @@ describe('Xiaomi MiFlash compatibility dialect', () => {
       'format',
       'set-active',
       'reboot',
-      'flashing',
-      'oem'
+      'fastboot-command',
+      'fastboot-command'
     ])
     expect(parsed.operations.at(-1)).toMatchObject({
-      type: 'oem',
+      type: 'fastboot-command',
+      namespace: 'oem',
       command: 'foo',
       args: ['literal-arg'],
       rawCommand: 'oem foo literal-arg'
     })
-    expect(parsed.unsupportedLines).toHaveLength(2)
+    expect(parsed.unsupportedLines).toEqual([])
   })
 
   it('reports SH-only and reordered operations without changing BAT order', () => {
@@ -277,10 +290,12 @@ describe('Xiaomi MiFlash compatibility dialect', () => {
 
   it('compares exact oem cdms semantically without policy fields or source ranges', () => {
     const batchOperation = {
-      type: 'oem' as const,
+      type: 'fastboot-command' as const,
+      namespace: 'oem' as const,
       command: 'cdms',
       args: [],
       rawCommand: 'oem cdms',
+      risk: 'vendor-state-change' as const,
       sourceScript: 'flash_all.bat',
       sourceLine: 62
     }
@@ -474,7 +489,7 @@ describe('Xiaomi MiFlash compatibility dialect', () => {
     expect(plan?.issues).not.toContainEqual(
       expect.objectContaining({
         classification: 'script-semantic-difference',
-        blockType: 'xiaomi-oem-cdms'
+        blockType: 'oem-cdms'
       })
     )
 
@@ -483,7 +498,7 @@ describe('Xiaomi MiFlash compatibility dialect', () => {
     })
     expect(exact.unsupportedLines).toEqual([])
     expect(exact.issues).toContainEqual(
-      expect.objectContaining({ blockType: 'xiaomi-oem-cdms', blocking: false, severity: 'high' })
+      expect.objectContaining({ blockType: 'oem-cdms', blocking: false, severity: 'high' })
     )
 
     const batchOnlyInspection = inspection()

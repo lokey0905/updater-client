@@ -92,7 +92,7 @@ describe('Xiaomi BAT and shell parsers', () => {
     )
   })
 
-  it('records ignored lines and blocks unknown or unlock commands', () => {
+  it('records host no-ops, parses literal unlock, and blocks image deletion', () => {
     const parsed = parseXiaomiScriptLines(
       'flash_all.bat',
       'echo start\nfastboot flashing unlock\ndel images\\boot.img',
@@ -100,7 +100,15 @@ describe('Xiaomi BAT and shell parsers', () => {
     )
 
     expect(parsed.ignoredLines).toHaveLength(1)
-    expect(parsed.unsupportedLines).toHaveLength(2)
+    expect(parsed.operations).toContainEqual(
+      expect.objectContaining({
+        type: 'fastboot-command',
+        namespace: 'flashing',
+        command: 'unlock',
+        risk: 'bootloader-unlock'
+      })
+    )
+    expect(parsed.unsupportedLines).toHaveLength(1)
   })
 
   it('does not hide a second Fastboot command inside a product assertion line', () => {
@@ -141,7 +149,7 @@ fastboot $* oem cdms
     expect(parsed.unsupportedLines).toEqual([])
     expect(parsed.issues).toContainEqual(
       expect.objectContaining({
-        blockType: 'xiaomi-oem-cdms',
+        blockType: 'oem-cdms',
         severity: 'high',
         blocking: false
       })
@@ -184,7 +192,10 @@ describe('XiaomiFlashPlanService', () => {
     const [plan] = new XiaomiFlashPlanService().createPlans(data)
 
     expect(plan?.executable).toBe(false)
-    expect(plan?.unsupportedLines).toHaveLength(1)
+    expect(plan?.unsupportedLines).toEqual([])
+    expect(plan?.issues).toContainEqual(
+      expect.objectContaining({ classification: 'unsupported-batch-command', blocking: false })
+    )
     expect(plan?.missingFiles).toEqual(['images/vendor.img'])
   })
 

@@ -10,12 +10,6 @@ function reason(code: FlashPolicyHardBlockCode, message: string): FlashPolicyRea
   return { code, message }
 }
 
-function hasUnsupportedWriteSemantics(plan: XiaomiFlashPlan): boolean {
-  return plan.operations.some(
-    (operation) => operation.type === 'format' || operation.type === 'wipe'
-  )
-}
-
 function hasUnsupportedSlot(plan: XiaomiFlashPlan): boolean {
   return plan.operations.some(
     (operation) => operation.type === 'set-active' && operation.slot === 'other'
@@ -49,7 +43,7 @@ export function evaluateRomFlashPolicy(context: RomFlashPolicyContext): FlashPol
 
   if (!plan.executable) {
     hardBlockReasons.push(
-      reason('plan-not-executable', 'FlashPlan 含未知命令、BAT/SH 不一致、缺檔或其他不可執行條件。')
+      reason('plan-not-executable', 'Canonical BAT 含未解析裝置流程、缺檔或其他硬性阻擋。')
     )
   }
   if (plan.missingFiles.length > 0 || context.missingExtractedFiles.length > 0) {
@@ -78,13 +72,17 @@ export function evaluateRomFlashPolicy(context: RomFlashPolicyContext): FlashPol
   if (hasUnsupportedSlot(plan)) {
     hardBlockReasons.push(reason('unsupported-slot', '腳本包含無法安全辨識的 slot。'))
   }
-  if (hasUnsupportedWriteSemantics(plan)) {
-    hardBlockReasons.push(
-      reason(
-        'unverified-write-semantics',
-        'format 與 fastboot -w 尚未完成實體裝置語義驗證，目前只允許預覽。'
-      )
-    )
+  if (
+    plan.operations.some((operation) => operation.type === 'format' || operation.type === 'wipe')
+  ) {
+    warnings.push('計畫包含 experimental format／fastboot -w，必須在最終操作清單中額外確認。')
+  }
+  if (plan.effects.wipesUserdata) warnings.push('計畫會清除或覆寫 userdata。')
+  if (plan.effects.wipesMetadata) warnings.push('計畫會清除或覆寫 metadata。')
+  if (plan.effects.flashesCriticalPartitions) warnings.push('計畫會刷入 boot chain 關鍵分區。')
+  for (const operation of plan.operations) {
+    if (operation.type !== 'fastboot-command' || operation.risk === 'read-only') continue
+    warnings.push(`高風險 Fastboot 指令：${operation.rawCommand}（${operation.risk}）。`)
   }
   if (!context.antiRollbackPolicyPassed) {
     hardBlockReasons.push(

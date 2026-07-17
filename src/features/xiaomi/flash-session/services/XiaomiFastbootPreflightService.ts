@@ -17,6 +17,13 @@ import { evaluateRomFlashPolicy } from './romFlashPolicy'
 const UNLOCKED_VALUES = new Set(['1', 'yes', 'true', 'unlocked'])
 const LOCKED_VALUES = new Set(['0', 'no', 'false', 'locked'])
 
+function isBootloaderLockOperation(operation: XiaomiFlashPlan['operations'][number]): boolean {
+  return (
+    operation.type === 'lock-bootloader' ||
+    (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
+  )
+}
+
 async function readVariable(
   transport: FastbootTransport,
   name: FastbootPreflightVariable
@@ -62,10 +69,17 @@ export class XiaomiFastbootPreflightService {
       variables
     }
     const missingFiles = plan.referencedFiles.filter((path) => !files.has(path))
-    const lockIndex = plan.operations.findIndex((operation) => operation.type === 'lock-bootloader')
+    const lockIndex = plan.operations.findIndex(isBootloaderLockOperation)
+    const postLockOperations = lockIndex >= 0 ? plan.operations.slice(lockIndex + 1) : []
+    const firstPostLockReboot = postLockOperations.findIndex(
+      (operation) => operation.type === 'reboot'
+    )
     const hasUnsafePostLockOperation =
-      lockIndex >= 0 &&
-      plan.operations.slice(lockIndex + 1).some((operation) => operation.type !== 'reboot')
+      postLockOperations.some(
+        (operation) => !isBootloaderLockOperation(operation) && operation.type !== 'reboot'
+      ) ||
+      (firstPostLockReboot >= 0 &&
+        postLockOperations.slice(firstPostLockReboot + 1).some(isBootloaderLockOperation))
     const policyPlan = hasUnsafePostLockOperation ? { ...plan, executable: false } : plan
 
     const productMatches =

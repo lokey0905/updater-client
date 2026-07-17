@@ -132,7 +132,7 @@ describe('XiaomiFastbootPreflightService', () => {
     )
   })
 
-  it('blocks format and wipe until their real-device semantics are verified', async () => {
+  it('keeps format and wipe as explicit high-risk warnings instead of parser hard blocks', async () => {
     const unsafePlan = plan()
     unsafePlan.operations.push({ type: 'format', partition: 'userdata' }, { type: 'wipe' })
 
@@ -143,10 +143,9 @@ describe('XiaomiFastbootPreflightService', () => {
       preflightOptions()
     )
 
-    expect(result.passed).toBe(false)
-    expect(result.issues).toContainEqual(
-      expect.objectContaining({ code: 'unverified-write-semantics' })
-    )
+    expect(result.passed).toBe(true)
+    expect(result.issues).toEqual([])
+    expect(result.policy.warnings).toContainEqual(expect.stringContaining('format'))
   })
 
   it('hard-blocks an unverified ROM when the device anti index is not zero', async () => {

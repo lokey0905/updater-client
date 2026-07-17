@@ -76,7 +76,26 @@ describe('XiaomiFlashExecutor', () => {
     ).rejects.toBeInstanceOf(XiaomiFlashExecutionError)
   })
 
-  it('executes only the typed Xiaomi oem cdms operation and stops on failure', async () => {
+  it('keeps literal flashing lock variants in the separate lock phase', async () => {
+    const transport = new MockFastbootTransport()
+    const executor = new XiaomiFlashExecutor()
+    const operation = {
+      type: 'fastboot-command' as const,
+      namespace: 'flashing' as const,
+      command: 'lock_critical',
+      args: [],
+      rawCommand: 'flashing lock_critical',
+      risk: 'bootloader-lock' as const,
+      sourceScript: 'sea/flash_all_lock.bat',
+      sourceLine: 20
+    }
+
+    await executor.executeLock(transport, operation, 5)
+
+    expect(transport.calls).toEqual(['flashing lock_critical'])
+  })
+
+  it('executes a typed literal OEM operation and stops on failure', async () => {
     const transport = new MockFastbootTransport()
     const capturedLogs: Array<{ sourceScript: string | null; sourceLine: number | null }> = []
     const vendorPlan: ResolvedXiaomiFlashPlan = {
@@ -84,10 +103,12 @@ describe('XiaomiFlashExecutor', () => {
       mode: 'clean-all',
       operations: [
         {
-          type: 'oem',
-          command: 'cdms',
-          args: [],
-          rawCommand: 'oem cdms',
+          type: 'fastboot-command',
+          namespace: 'oem',
+          command: 'vendor-action',
+          args: ['1'],
+          rawCommand: 'oem vendor-action 1',
+          risk: 'opaque-vendor',
           sourceScript: 'sea/flash_all.bat',
           sourceLine: 20
         },
@@ -98,14 +119,14 @@ describe('XiaomiFlashExecutor', () => {
     await new XiaomiFlashExecutor().executeMain(transport, vendorPlan, files, {
       onLog: (entry) => capturedLogs.push(entry)
     })
-    expect(transport.calls).toEqual(['oem cdms', 'reboot:system'])
+    expect(transport.calls).toEqual(['oem vendor-action 1', 'reboot:system'])
     expect(capturedLogs[0]).toMatchObject({ sourceScript: 'sea/flash_all.bat', sourceLine: 20 })
 
     transport.calls.length = 0
-    transport.failOn = 'oem cdms'
+    transport.failOn = 'oem vendor-action 1'
     await expect(
       new XiaomiFlashExecutor().executeMain(transport, vendorPlan, files)
     ).rejects.toBeInstanceOf(XiaomiFlashExecutionError)
-    expect(transport.calls).toEqual(['oem cdms'])
+    expect(transport.calls).toEqual(['oem vendor-action 1'])
   })
 })

@@ -45,7 +45,6 @@ export type FlashPolicyHardBlockCode =
   | 'bootloader-state-unknown'
   | 'anti-rollback-failure'
   | 'unsupported-slot'
-  | 'unverified-write-semantics'
   | 'unverified-rom-lock-forbidden'
 
 export interface FlashPolicyReason {

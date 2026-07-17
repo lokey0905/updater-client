@@ -1,7 +1,24 @@
-import type { XiaomiFlashOperation, XiaomiOperationSource, XiaomiScriptIssue } from '../types'
+import type {
+  XiaomiFastbootCommandNamespace,
+  XiaomiFastbootCommandOperation,
+  XiaomiFastbootCommandRisk,
+  XiaomiFlashOperation,
+  XiaomiOperationSource,
+  XiaomiScriptIssue
+} from '../types'
 
 const PARTITION_PATTERN = /^[a-z0-9_-]+$/i
 const LITERAL_ARGUMENT_PATTERN = /^[a-z0-9._:+-]+$/i
+const FASTBOOT_PROTOCOL_COMMAND_BYTES = 64
+const HOST_SIDE_FASTBOOT_COMMANDS = new Set([
+  'boot',
+  'devices',
+  'download',
+  'fetch',
+  'stage',
+  'update',
+  'upload'
+])
 const SAFE_FAILURE_GUARD =
   /^\|\|\s+(?:@?echo\s+(?:"[^"\r\n]*"|[^&|\r\n]+)\s+&&\s+)?exit\s+\/B\s+1(?:\s+[a-z ]*"?\s+&&\s+exit\s+\/B\s+1)?\s*$/i
 
@@ -98,6 +115,39 @@ function normalizeFastbootTokens(command: string): string[] | null {
   return args
 }
 
+function literalCommand(
+  sourceScript: string,
+  lineNumber: number,
+  namespace: XiaomiFastbootCommandNamespace,
+  command: string,
+  args: string[],
+  risk: XiaomiFastbootCommandRisk
+): XiaomiFastbootCommandOperation | null {
+  const rawCommand = [namespace === 'generic' ? '' : namespace, command, ...args]
+    .filter(Boolean)
+    .join(' ')
+  if (new TextEncoder().encode(rawCommand).byteLength > FASTBOOT_PROTOCOL_COMMAND_BYTES) return null
+  return {
+    type: 'fastboot-command',
+    namespace,
+    command,
+    args: Object.freeze([...args]),
+    rawCommand,
+    risk,
+    sourceScript,
+    sourceLine: lineNumber
+  }
+}
+
+function oemRisk(command: string): XiaomiFastbootCommandRisk {
+  if (command === 'device-info') return 'read-only'
+  if (command === 'cdms') return 'vendor-state-change'
+  if (command === 'lock') return 'bootloader-lock'
+  if (command === 'unlock' || command === 'unlock-go') return 'bootloader-unlock'
+  if (command === 'edl') return 'mode-transition'
+  return 'opaque-vendor'
+}
+
 function literalOemOperation(
   sourceScript: string,
   lineNumber: number,
@@ -118,63 +168,13 @@ function literalOemOperation(
     }
   }
 
-  const operation: XiaomiFlashOperation = {
-    type: 'oem',
-    command,
-    args: commandArgs,
-    rawCommand: ['oem', command, ...commandArgs].join(' '),
-    sourceScript,
-    sourceLine: lineNumber
-  }
-  if (command === 'unlock' || command === 'edl') {
+  const risk = oemRisk(command)
+  const operation = literalCommand(sourceScript, lineNumber, 'oem', command, commandArgs, risk)
+  if (!operation) {
     return {
-      operation,
+      operation: null,
       referencedFiles: [],
-      issues: [
-        issue(
-          sourceScript,
-          lineNumber,
-          rawLine,
-          `禁止執行 OEM ${command}；此操作不可由使用者確認放行。`,
-          'unknown-fastboot-command',
-          true,
-          `oem-${command}`
-        )
-      ]
-    }
-  }
-  if (command === 'lock') {
-    return {
-      operation,
-      referencedFiles: [],
-      issues: [
-        issue(
-          sourceScript,
-          lineNumber,
-          rawLine,
-          'OEM lock 必須由獨立的 Bootloader 二次確認流程處理，不可在主要操作序列執行。',
-          'opaque-fastboot-vendor',
-          true,
-          'oem-lock'
-        )
-      ]
-    }
-  }
-  if (command !== 'cdms' || commandArgs.length > 0) {
-    return {
-      operation,
-      referencedFiles: [],
-      issues: [
-        issue(
-          sourceScript,
-          lineNumber,
-          rawLine,
-          `尚未建立 OEM ${[command, ...commandArgs].join(' ')} 的受限 transport adapter。`,
-          'opaque-fastboot-vendor',
-          true,
-          `oem-${command}`
-        )
-      ]
+      issues: [issue(sourceScript, lineNumber, rawLine, 'OEM 指令超過 Fastboot protocol 長度。')]
     }
   }
 
@@ -186,10 +186,12 @@ function literalOemOperation(
         sourceScript,
         lineNumber,
         rawLine,
-        'canonical BAT 中精確的 oem cdms 可在使用者單獨確認後依原始順序執行。',
+        risk === 'read-only'
+          ? 'canonical BAT 中的唯讀 OEM 指令已轉為受限裝置操作。'
+          : `canonical BAT 中的 literal OEM 指令已解析；執行前需依 ${risk} 風險確認。`,
         'opaque-fastboot-vendor',
         false,
-        'xiaomi-oem-cdms'
+        `oem-${command}`
       )
     ]
   }
@@ -321,6 +323,31 @@ export function extractLiteralXiaomiBatchOperation(
       issues: []
     }
   }
+  if (verb === 'getvar') {
+    const variable = args[1]?.toLowerCase()
+    if (!variable || !LITERAL_ARGUMENT_PATTERN.test(variable) || args.length !== 2) {
+      return {
+        operation: null,
+        referencedFiles: [],
+        issues: [issue(sourceScript, lineNumber, rawLine, 'getvar 必須使用單一 literal 變數名稱。')]
+      }
+    }
+    const operation = literalCommand(
+      sourceScript,
+      lineNumber,
+      'generic',
+      'getvar',
+      [variable],
+      'read-only'
+    )
+    return operation
+      ? { operation, referencedFiles: [], issues: [] }
+      : {
+          operation: null,
+          referencedFiles: [],
+          issues: [issue(sourceScript, lineNumber, rawLine, 'Fastboot 指令超過 protocol 長度。')]
+        }
+  }
   if (verb === 'oem') return literalOemOperation(sourceScript, lineNumber, rawLine, args)
   if (verb === 'flashing') {
     const flashingCommand = args[1]?.toLowerCase()
@@ -345,12 +372,25 @@ export function extractLiteralXiaomiBatchOperation(
         issues: []
       }
     }
-    const operation: XiaomiFlashOperation = {
-      type: 'flashing',
-      command: flashingCommand,
-      args: commandArgs,
-      rawCommand: ['flashing', flashingCommand, ...commandArgs].join(' '),
-      source
+    const risk: XiaomiFastbootCommandRisk = flashingCommand.includes('unlock')
+      ? 'bootloader-unlock'
+      : flashingCommand.includes('lock')
+        ? 'bootloader-lock'
+        : 'opaque-vendor'
+    const operation = literalCommand(
+      sourceScript,
+      lineNumber,
+      'flashing',
+      flashingCommand,
+      commandArgs,
+      risk
+    )
+    if (!operation) {
+      return {
+        operation: null,
+        referencedFiles: [],
+        issues: [issue(sourceScript, lineNumber, rawLine, 'flashing 指令超過 protocol 長度。')]
+      }
     }
     return {
       operation,
@@ -360,14 +400,59 @@ export function extractLiteralXiaomiBatchOperation(
           sourceScript,
           lineNumber,
           rawLine,
-          flashingCommand === 'unlock'
-            ? '禁止由刷機腳本自動解鎖 Bootloader。'
-            : `尚未允許 literal flashing ${flashingCommand}。`,
-          'unknown-fastboot-command',
-          true,
+          `literal flashing ${flashingCommand} 已解析；執行前需依 ${risk} 風險確認。`,
+          'opaque-fastboot-vendor',
+          false,
           `flashing-${flashingCommand}`
         )
       ]
+    }
+  }
+
+  if (verb && HOST_SIDE_FASTBOOT_COMMANDS.has(verb)) {
+    return {
+      operation: null,
+      referencedFiles: [],
+      issues: [
+        issue(
+          sourceScript,
+          lineNumber,
+          rawLine,
+          `fastboot ${verb} 需要主機端資料或 CLI 行為，不能轉成單一受限裝置命令。`
+        )
+      ]
+    }
+  }
+
+  if (
+    verb &&
+    LITERAL_ARGUMENT_PATTERN.test(verb) &&
+    args.slice(1).every((argument) => LITERAL_ARGUMENT_PATTERN.test(argument))
+  ) {
+    const operation = literalCommand(
+      sourceScript,
+      lineNumber,
+      'generic',
+      verb,
+      args.slice(1),
+      'opaque-vendor'
+    )
+    if (operation) {
+      return {
+        operation,
+        referencedFiles: [],
+        issues: [
+          issue(
+            sourceScript,
+            lineNumber,
+            rawLine,
+            `literal Fastboot 指令 ${operation.rawCommand} 已解析為受限裝置操作。`,
+            'opaque-fastboot-vendor',
+            false,
+            `fastboot-${verb}`
+          )
+        ]
+      }
     }
   }
 

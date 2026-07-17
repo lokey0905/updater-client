@@ -88,19 +88,34 @@ describe('WebUsbFastbootTransport', () => {
     await transport.erase('metadata')
     await transport.setActive('b')
     await transport.lockBootloader('flashing lock')
-    await transport.executeOemCdms()
+    await transport.executeCommand({ namespace: 'oem', command: 'cdms', args: [] })
+    await transport.executeCommand({
+      namespace: 'oem',
+      command: 'vendor-action',
+      args: ['1']
+    })
 
-    expect(device.commands).toEqual(['erase:metadata', 'set_active:b', 'flashing lock', 'oem cdms'])
+    expect(device.commands).toEqual([
+      'erase:metadata',
+      'set_active:b',
+      'flashing lock',
+      'oem cdms',
+      'oem vendor-action 1'
+    ])
     expect('runRawFastbootCommand' in transport).toBe(false)
     expect('runOemCommand' in transport).toBe(false)
   })
 
-  it('keeps format and wipe unavailable until real-device semantics are verified', async () => {
+  it('maps parsed format and wipe to constrained protocol commands', async () => {
     const { transport } = createTransport()
     await transport.connect()
+    const device = FakeFastbootDevice.instances[0]
+    if (!device) throw new Error('fake device missing')
 
-    await expect(transport.format('userdata')).rejects.toMatchObject({ code: 'unsupported' })
-    await expect(transport.wipe()).rejects.toMatchObject({ code: 'unsupported' })
+    await transport.format('userdata')
+    await transport.wipe()
+
+    expect(device.commands).toEqual(['format:userdata', '-w'])
   })
 
   it('forwards file streaming progress from flashBlob', async () => {
@@ -127,5 +142,12 @@ describe('WebUsbFastbootTransport', () => {
     await expect(transport.setActive('other')).rejects.toMatchObject({
       code: 'invalid-argument'
     })
+    await expect(
+      transport.executeCommand({
+        namespace: 'oem',
+        command: 'vendor-action',
+        args: ['1 && reboot']
+      })
+    ).rejects.toMatchObject({ code: 'invalid-argument' })
   })
 })

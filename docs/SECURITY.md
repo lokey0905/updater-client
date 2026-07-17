@@ -11,7 +11,7 @@ VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
 VITE_ENABLE_MIFLASH_COMPATIBILITY=false
 ```
 
-四個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、計算雜湊、掃描 archive 及預覽 FlashPlan。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 預設關閉，只控制 `reference-unavailable` 的人工授權。`VITE_ENABLE_MIFLASH_COMPATIBILITY` 只允許已完整建模的 Xiaomi BAT dialect 與獨立確認的 `oem cdms` 候選流程。
+四個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、計算雜湊、掃描 archive 及預覽 FlashPlan。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 預設關閉，只控制 `reference-unavailable` 的人工授權。`VITE_ENABLE_MIFLASH_COMPATIBILITY` 啟用 canonical BAT 的 permissive parser；它不會略過 checksum、archive、product、Bootloader、anti-rollback、缺檔或 transport hard block。
 
 唯讀診斷透過 `ReadonlyFastbootProbe` facade 限制能力，Vue component 與 Pinia store 不持有完整 Fastboot transport。允許的方法只有 connect、disconnect、isConnected 與 getVariable；匯出使用固定欄位 allowlist，不包含 USB serial、USB device object 或本機路徑。
 
@@ -26,15 +26,15 @@ BAT parser 不是完整 command interpreter。它先辨識完整 product／anti�
 - `fastboot -w`
 - `fastboot set_active`
 - `fastboot reboot [bootloader|fastboot]`
-- `fastboot flashing lock`
-- `fastboot oem lock`
-- `fastboot oem <literal command> <literal args...>`（只有 `oem cdms` 有受限 transport adapter；unlock、lock、EDL 與未知 OEM 另受 blocking policy）
+- `fastboot flashing <literal command> [literal args...]`
+- `fastboot oem <literal command> <literal args...>`
+- 其他 fastboot.js `runCommand()` 可表達、且不需要主機資料交換的 literal device command
 
-註解、`echo`、`pause`、`set` 與已知的失敗停止 guard 可記錄為 ignored line。任何其他可能影響流程的命令、pipeline、條件控制、Bootloader unlock 或參數格式都會成為 `unsupportedLines`，令 FlashPlan `executable=false`。
+註解、`echo`、`pause`、`title`、`color`、未被裝置命令使用的 `set` 與已知的失敗停止 guard 可記錄為 host no-op。未知主機行若不影響裝置操作只保留 warning；動態 Fastboot／ADB 參數、會改變裝置操作的未解析 if/for/goto/exit、會產生或修改必要 image 的主機工具，以及外部 shell／script 才成為 `unsupportedLines`，令 FlashPlan `executable=false`。瀏覽器永遠不啟動 cmd、PowerShell、主機 fastboot/adb、curl、certutil 或其他 executable。
 
 BAT 與 SH 同時存在時，以 BAT 作為唯一 canonical execution source。SH semantic diff 會列出 BAT-only、SH-only、reordered、conflicting、assertion 與 conditional 差異並顯示警告，但不會重排或刪除 BAT operation。`format` 與 `wipe` 保留不同 typed operation，不因名稱相近而合併。
 
-雖然 parser 會辨識 `format` 與 `fastboot -w`，兩者在完成實體裝置語義驗證前只允許預覽。Preflight 會回報 `unverified-write-semantics`，WebUSB adapter 也會回報 `unsupported`；不會把它們簡化成 `erase userdata`。
+`format` 與 `fastboot -w` 維持不同 typed operation，不會簡化成 `erase userdata`。它們以及 erase、Bootloader lock/unlock、EDL、userdata/metadata wipe、critical partition flash 都是高風險 warning，而不是 parser hard block；正式 Pages 的實驗性刷寫旗標仍固定為 false。若實驗建置允許執行，精確操作會先出現在 immutable ResolvedFlashPlan 與額外確認畫面。
 
 ## Archive 安全
 

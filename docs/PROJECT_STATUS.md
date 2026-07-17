@@ -101,7 +101,7 @@ names.yml
 - 尚未以實體裝置驗證完整 Fastboot 流程；目前執行測試使用 mock transport。
 - Fastboot 唯讀診斷已具備 mock 回歸與去識別匯出，但本分支尚未取得實體裝置測試結果。
 - `format`、`fastboot -w`、不同 bootloader 的回應格式、超大型 sparse image 與 fastbootd reconnect 需要受控實機測試。
-- `format` 與 `fastboot -w` 已保留為可解析／可預覽 operation，但 preflight 與實際 adapter 會在完成上述驗證前拒絕執行。
+- `format` 與 `fastboot -w` 已保留為不同 typed operation；permissive policy 將其列為高風險 warning，正式 Pages 仍由關閉的實驗性刷寫旗標隔離，實驗建置則必須在 immutable ResolvedFlashPlan 中明列並確認。
 - File System Access API 與 WebUSB 主要依賴 Chromium 系瀏覽器。
 - 尚未加入 WebADB；未來只用於偵測 Android 模式及 reboot bootloader/fastboot，不參與 partition flash。
 - Odin、Amlogic 尚未進入實作階段。

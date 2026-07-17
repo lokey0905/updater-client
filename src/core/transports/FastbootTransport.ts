@@ -10,6 +10,12 @@ export interface FlashProgress {
 
 export type FastbootLockCommand = 'flashing lock' | 'oem lock'
 
+export interface FastbootLiteralCommand {
+  namespace: 'oem' | 'flashing' | 'generic'
+  command: string
+  args: readonly string[]
+}
+
 export interface FastbootTransport extends FlashTransport {
   readonly protocol: 'fastboot'
 
@@ -25,5 +31,5 @@ export interface FastbootTransport extends FlashTransport {
   setActive(slot: string): Promise<void>
   reboot(target?: 'bootloader' | 'fastboot'): Promise<void>
   lockBootloader(command: FastbootLockCommand): Promise<void>
-  executeOemCdms(): Promise<void>
+  executeCommand(command: FastbootLiteralCommand): Promise<void>
 }

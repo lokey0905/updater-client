@@ -1,6 +1,6 @@
 export const ROM_ANALYSIS_SCHEMA_VERSION = 1
 export const XIAOMI_TGZ_INSPECTOR_VERSION = '2'
-export const XIAOMI_FLASH_PARSER_VERSION = '4'
-export const XIAOMI_FLASH_DIALECT_VERSION = 'xiaomi-bat-guards-v3'
-export const XIAOMI_SEMANTIC_DIFF_VERSION = '3'
+export const XIAOMI_FLASH_PARSER_VERSION = '5'
+export const XIAOMI_FLASH_DIALECT_VERSION = 'xiaomi-permissive-v1'
+export const XIAOMI_SEMANTIC_DIFF_VERSION = '4'
 export const ROM_INTEGRITY_EVIDENCE_VERSION = 1

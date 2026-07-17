@@ -30,10 +30,8 @@ export function getXiaomiOperationKey(operation: XiaomiFlashOperation): string {
       return `reboot:${operation.target}`
     case 'lock-bootloader':
       return `lock:${operation.command}`
-    case 'oem':
-      return ['vendor-command', 'oem', operation.command, ...operation.args].join(':')
-    case 'flashing':
-      return `flashing:${operation.command}:${operation.args.join(',')}`
+    case 'fastboot-command':
+      return ['vendor-command', operation.namespace, operation.command, ...operation.args].join(':')
   }
 }
 
@@ -112,8 +110,7 @@ function isAssertionOrConditional(entry: OperationDiffEntry): boolean {
 function isLockOperation(operation: XiaomiFlashOperation): boolean {
   return (
     operation.type === 'lock-bootloader' ||
-    (operation.type === 'oem' && operation.command === 'lock') ||
-    (operation.type === 'flashing' && operation.command === 'lock')
+    (operation.type === 'fastboot-command' && operation.risk === 'bootloader-lock')
   )
 }
 

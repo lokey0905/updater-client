@@ -15,21 +15,25 @@ export interface AssertAntiRollbackOperation extends XiaomiOperationSource {
   missingDeviceValuePolicy: 'empty-as-zero'
 }
 
-export interface XiaomiOemOperation {
-  type: 'oem'
+export type XiaomiFastbootCommandNamespace = 'oem' | 'flashing' | 'generic'
+
+export type XiaomiFastbootCommandRisk =
+  | 'read-only'
+  | 'vendor-state-change'
+  | 'bootloader-lock'
+  | 'bootloader-unlock'
+  | 'mode-transition'
+  | 'opaque-vendor'
+
+export interface XiaomiFastbootCommandOperation {
+  type: 'fastboot-command'
+  namespace: XiaomiFastbootCommandNamespace
   command: string
-  args: string[]
+  args: readonly string[]
   rawCommand: string
+  risk: XiaomiFastbootCommandRisk
   sourceScript: string
   sourceLine: number
-}
-
-export interface XiaomiFlashingOperation {
-  type: 'flashing'
-  command: string
-  args: string[]
-  rawCommand: string
-  source: XiaomiOperationSource
 }
 
 export interface ConditionalOperation extends XiaomiOperationSource {
@@ -87,8 +91,7 @@ export type XiaomiFlashOperation =
       command: string
       source?: XiaomiOperationSource
     }
-  | XiaomiOemOperation
-  | XiaomiFlashingOperation
+  | XiaomiFastbootCommandOperation
 
 export type XiaomiResolvedFlashOperation = Exclude<
   XiaomiFlashOperation,
@@ -102,6 +105,23 @@ export type XiaomiScriptIssueClassification =
   | 'unknown-fastboot-command'
   | 'unsupported-batch-command'
   | 'script-semantic-difference'
+
+export type XiaomiBatchLineClassification =
+  | 'device-operation'
+  | 'recognized-device-guard'
+  | 'host-no-op'
+  | 'unsupported-host-execution'
+  | 'unresolved-device-control-flow'
+
+export interface XiaomiBatchLineResult {
+  classification: XiaomiBatchLineClassification
+  sourceScript: string
+  sourceLineStart: number
+  sourceLineEnd: number
+  rawLines: string[]
+  blocking: boolean
+  reason: string
+}
 
 export type XiaomiScriptSemanticDiffClassification =
   | 'reordered-independent-flash'
@@ -133,7 +153,7 @@ export interface XiaomiVendorCommandWarning {
   rawCommand: string
   sourceScript: string
   sourceLine: number
-  severity: 'high'
+  severity: 'warning' | 'high'
   blocking: boolean
   requiresConfirmation: boolean
   reason: string
@@ -154,6 +174,7 @@ export interface ParsedXiaomiFlashScript {
   issues: XiaomiScriptIssue[]
   unsupportedLines: ScriptParseIssue[]
   ignoredLines: ScriptParseIssue[]
+  lineClassifications?: XiaomiBatchLineResult[]
 }
 
 export interface OperationDiffEntry {
@@ -211,6 +232,7 @@ export interface XiaomiFlashPlan {
   vendorCommandWarnings: XiaomiVendorCommandWarning[]
   unsupportedLines: ScriptParseIssue[]
   ignoredLines: ScriptParseIssue[]
+  lineClassifications?: XiaomiBatchLineResult[]
   expectedProducts: string[]
   shellDiff: ScriptSemanticDiff
   effects: {

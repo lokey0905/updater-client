@@ -25,7 +25,7 @@ Web Flasher 是以 Vue 3、TypeScript、Pinia 與 Vite 開發的瀏覽器韌體�
 
 WebUSB 權限只會由使用者點擊「連接 Fastboot 裝置」後要求。FlashPlan parser 不會直接執行 BAT／SH；實驗流程只會執行經過標準化、預檢且由使用者確認的操作。checksum mismatch、未知 BAT/Fastboot 命令、product 不符、locked bootloader、anti-rollback failure 或缺少映像都會永久阻止執行。BAT／SH 差異會顯示為 warning/high-severity warning，但不會改寫 canonical BAT 的操作或順序。Fastboot 實體裝置流程尚未完成驗證，WebADB、Odin 與 Amlogic 不在目前實作範圍。
 
-`format` 與 `fastboot -w` 目前保留為不同 FlashPlan operation，可解析與預覽；在實體裝置語義驗證完成前，preflight 與 WebUSB adapter 都會拒絕執行。
+`format` 與 `fastboot -w` 保留為不同 FlashPlan operation，不會簡化成 `erase userdata`。它們與 erase、unlock、EDL、critical partition 等高風險操作都會在最終 ResolvedFlashPlan 中明列，且只在實驗性刷寫建置內經額外確認後執行。
 
 完整安全政策請參閱 [Security](docs/SECURITY.md)。
 
@@ -74,7 +74,7 @@ VITE_BASE_PATH=/
 - `VITE_ENABLE_EXPERIMENTAL_FLASHING=false`：保留 ROM 查詢、下載、MD5、TGZ inventory 與 FlashPlan preview，但不顯示實體刷寫 UI。
 - `VITE_ENABLE_EXPERIMENTAL_FLASHING=true`：顯示「實驗性 Fastboot 刷寫」，仍必須通過既有 product、unlocked、MD5、檔案與計畫 preflight。
 - `VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=true`：只對 `reference-unavailable` 開放三重確認與 codename 輸入；不會覆寫 checksum mismatch、來源、大小、TGZ、腳本、image、product、解鎖或 anti-rollback 阻擋，也永遠禁止 lock。
-- `VITE_ENABLE_MIFLASH_COMPATIBILITY=true`：BAT 為唯一 canonical source；允許完整辨識的 Xiaomi guard 與經獨立確認的 `oem cdms` 候選流程。未知控制流程、未知 OEM、unlock/EDL、缺檔或 preflight 失敗仍是 hard block。
+- `VITE_ENABLE_MIFLASH_COMPATIBILITY=true`：BAT 為唯一 canonical source，採 permissive parser + constrained executor。所有純字面 OEM／Fastboot 裝置命令可進入預覽與風險確認；動態參數、會改變裝置操作的未解析控制流程、必要主機執行、缺檔或 preflight 失敗仍是 hard block。
 
 本機唯讀實機測試建議使用：
 
