@@ -26,6 +26,7 @@
 - Physical readiness report 與只讀 dry-run：裝置 preflight、CRC resolve、image extraction、partition resolution、immutable plan hash。
 - 四層 runtime capability gate、序列 executor、cancel-requested、fastbootd reconnect product/hash revalidation。
 - OPAL 與 Cepheus fixture 可建立 physical dry-run plan；尚未代表實體刷寫成功。
+- Physical runtime 已接入六步驟 browser UI，使用真實 File/evidence/inspection/plan、使用者手勢 WebUSB 連線、final plan table、fileToken+plan hash confirmation、進度、停止、reconnect、wake lock 與去識別 log。
 
 ## 下一階段 — 分階段實體 Fastboot 驗證與 WebADB
 

@@ -92,12 +92,23 @@ Parser 只接受 HTTPS、無 username/password、basename 與 TGZ filename 相�
 - WebUSB permission 只可由使用者點擊「連接 Fastboot 裝置」觸發。
 - Catalog、detail、download、archive inspection 與 FlashPlan preview 不可要求 USB 權限。
 - 沒有任意 Fastboot console 或 raw command 輸入框。
+- 初次 transport 建立與 `requestDevice()` 只能是「連接 Fastboot 裝置」按鈕的直接結果；fastbootd／bootloader reconnect 也必須由重新連接按鈕觸發。頁面載入、watcher 與背景程序不得要求權限。
+
+## Browser session 與確認 token
+
+- Physical session input 必須引用完成 integrity／inspection 的同一個 `File`；同名或相同大小的另一個 File 不能沿用 evidence。
+- `fileToken` 必須與 `RomArchiveIntegrityEvidence` 完全相同，inspection 必須包含所選 mode 對應的 canonical BAT。
+- Confirmation 只能由 `PhysicalFastbootUiOrchestrator` 對目前 dry-run result 簽發，並同時綁定 `fileToken` 與 immutable plan hash。重建物件、localStorage、URL query 或舊 confirmation 都不能放行 executor。
+- 重新選 ROM/TGZ、切換 mode、重新掃描、evidence 或 parser plan 改變、裝置斷線及 product 改變都會清除 dry-run、confirmation 與暫存 image。
+- Vue component 不持有 transport，也不直接呼叫任何 Fastboot write API；Pinia 只保存可序列化 UI state。
 
 ## 執行、錯誤與重新鎖定
 
 Physical dry-run 只允許 getvar，依序完成 product、unlocked、anti、CRC、slot、fastbootd mode、image extraction、partition resolution 與 immutable plan hash。Dry-run 不會送出 flash、erase、format、wipe、set_active、OEM state change 或 reboot。
 
 實體 executor 只接受 immutable `PhysicalResolvedFastbootPlan`；UI 無法傳入任意 command。每個 operation 必須等到 OKAY 才進入下一項，不自動重試 write operation。FAIL、timeout、disconnect 或 protocol error 會停止所有後續 operation，且不自動 reboot。取消只設定 `cancel-requested`；已送出的 operation 會等待回覆後停止，工具不會宣稱可安全中斷裝置端 data phase。
+
+執行期間頁面會註冊 `beforeunload` 並嘗試取得 screen wake lock；wake lock 失敗只顯示警告。Reconnect 後必須重新驗證 exact product、目標 mode 與未變更的 plan hash，不能從 UI 強制略過。
 
 `format`、`-w`、lock、unlock、critical state change 與 EDL 雖可解析及顯示，但尚未完成實體語義驗證，production capability 預設關閉。Fixture 與 mock 通過不等同實體裝置驗證。
 

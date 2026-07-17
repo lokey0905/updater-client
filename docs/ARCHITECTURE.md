@@ -23,6 +23,8 @@ Vue UI
     → TGZ Inspector Worker
     → FlashPlan Parser
     → Flash Session Workflow
+      → PhysicalFastbootUiOrchestrator
+        → File token + ResolvedFlashPlan hash confirmation
       → FlashTransport interface
         → WebUsbFastbootTransport
           → dynamic import fastboot.js
@@ -88,11 +90,15 @@ Executor 逐筆等待成功後才進入下一筆，失敗立即停止。`flash_a
 
 舊 `/flash` 工具含任意命令輸入，與 FlashPlan allowlist 不相容，因此路由只保留相容 redirect，不會載入舊工具 bundle；舊程式碼暫時保留，避免在此階段擴大重構。
 
-實體 Fastboot UI 另受 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 建置旗標控制。預設 `false` 時，FlashPlan preview 仍可使用，但 `XiaomiFlashSessionPanel` 不會掛載，因此沒有可觸發 WebUSB 的操作。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 與 `VITE_ENABLE_MIFLASH_COMPATIBILITY` 是彼此獨立且預設關閉的建置旗標。後者只改變 BAT dialect policy，不會略過 checksum、product、Bootloader、anti-rollback、archive 或 image hard checks。旗標集中在 `src/config/features.ts`，不讀取 query、localStorage 或其他 runtime override。
+實體 Fastboot UI 另受 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 與 physical capability 建置旗標控制。預設 `false` 時，FlashPlan preview 仍可使用，但 `XiaomiPhysicalFastbootWorkflow` 不會提供實體寫入入口。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 與 `VITE_ENABLE_MIFLASH_COMPATIBILITY` 是彼此獨立且預設關閉的建置旗標。後者只改變 BAT dialect policy，不會略過 checksum、product、Bootloader、anti-rollback、archive 或 image hard checks。旗標集中在 `src/config/features.ts`，不讀取 query、localStorage 或其他 runtime override。
 
 ### Physical readiness、dry-run 與 execution
 
 實體層分為三個邊界：`PhysicalFastbootDryRunService` 只連線與讀取 getvar，接著串流提取 resolved branch 所需 image；`FastbootPartitionResolver` 對 flash、erase、format 共用同一份 slot resolution；`PhysicalFastbootReadinessService` 重新計算 archive、plan、device 與 runtime capability。最後只有 `PhysicalFastbootExecutor` 能接受 immutable physical plan 並呼叫受限 transport API。
+
+瀏覽器整合由 `PhysicalFastbootUiOrchestrator` 負責。它在使用者點擊連線時才建立 transport，驗證目前 `File`、`fileToken`、integrity evidence、inspection、mode 與 canonical plan 的一致性，保存非 reactive extraction directory、transport、image sources 與已簽發 confirmation。Pinia UI store 只保存連線摘要、階段、數值進度、readiness／plan 摘要、錯誤與去識別 log；不保存 `USBDevice`、`FileSystemHandle`、transport 或大型 Blob。
+
+六步驟 UI 依序收集 ROM、連線、dry-run、計畫審查、確認與執行。Confirmation token 由 service 建立並綁定同一個 `fileToken` 與 immutable physical plan hash；重建相同 JSON、URL/localStorage、舊 checkbox 或另一個同名 File 都不能取得執行授權。Component 不包含 operation loop，也不能呼叫 `flashPartition`、`erasePartition`、`formatPartition`、`runLiteralCommand` 或 reboot。
 
 映像以 `FlashImageSource` 表示。每個 operation 才開啟對應 Blob，並重新確認 size；不會同時載入所有 image，也不使用完整 TGZ `arrayBuffer()`。暫存來源在取消或 session reset 時清理，原始 TGZ 不會被刪除。
 

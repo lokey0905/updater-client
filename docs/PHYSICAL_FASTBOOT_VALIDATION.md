@@ -25,6 +25,8 @@
 - 僅提取 resolved branch 引用的 image。
 - 審查 script partition、resolved transport partition、image size 與 plan hash。
 - 確認 physical execution flag 關閉時仍不可能送出 write。
+- 在 UI Step 1 確認 File、版本、codename、integrity 與 canonical BAT；Step 2 只由按鈕要求 WebUSB；Step 3 檢查逐階段狀態；Step 4 記錄 frozen plan hash。
+- 重新選擇相同檔名 TGZ、切換 mode 或重新掃描後，確認舊 dry-run 與 confirmation 已失效。
 
 ## 階段 3：已知 literal OEM
 
@@ -45,6 +47,7 @@
 - 使用明確使用者手勢重新授權裝置。
 - 重新確認 product、is-userspace 與未變更的 plan hash。
 - 不同 product 或逾時必須停止。
+- Reconnect UI 出現前不得再次觸發 chooser；使用者按下「重新連接裝置」後才可 requestDevice。
 
 ## 階段 6：受控 clean-all
 

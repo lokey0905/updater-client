@@ -1,6 +1,6 @@
 # Web Flasher 專案現況
 
-更新日期：2026-07-14
+更新日期：2026-07-17
 
 ## 專案定位
 
@@ -38,7 +38,7 @@
 - 阻擋 traversal、絕對路徑、Windows drive path、control characters、hard/symbolic link、重複 path 與不合理大小。
 - 只把六種 `flash_all*.bat/.sh` 小型腳本讀入記憶體；大型 image 只保存 path 與 size。
 - BAT parser 採 literal operation extraction + known guard recognizer，不是完整 cmd.exe interpreter；BAT 是唯一 canonical execution source。
-- 未知 BAT/Fastboot/OEM、遺失 image、缺少 product assertion 或未解析 control flow 會令 FlashPlan 不可執行；SH mismatch 改為 advisory/high-severity semantic diff，不會改寫 BAT 順序。
+- 動態 Fastboot/OEM、遺失 image、缺少 product assertion，或會改變裝置操作的未解析 control flow 會令 FlashPlan 不可執行；literal OEM 可進入風險確認，SH mismatch 則是 advisory/high-severity semantic diff，不會改寫 BAT 順序。
 - 預覽三種模式：清除全部、保留使用者資料、清除全部並重新鎖定。
 
 ### Fastboot 執行架構
@@ -52,6 +52,9 @@
 - fastbootd／bootloader 模式切換需要使用者重新選擇裝置，並再次確認 product。
 - `flash_all_lock` 的 lock 與主要流程分離；全部主要操作成功後，仍須重讀 product、輸入 codename 並第二次明確確認。
 - 提供分區進度、取消後續操作與去除 serial 的 JSON log 匯出。
+- Physical runtime 已接入六步驟 browser UI。`PhysicalFastbootUiOrchestrator` 將同一個 File/fileToken/evidence、inspection、mode、ParsedFlashPlan 與使用者手勢建立的 transport 組成 session；Pinia 只保存可序列化 UI state。
+- Dry-run 後顯示 immutable physical plan、resolved partition、image size、來源 BAT 行與 plan hash；confirmation token 同時綁定 fileToken 與 plan hash。
+- UI 已提供逐階段 dry-run、獨立風險確認、operation/bytes 進度、stop-after-current、fastbootd reconnect、beforeunload、wake lock warning 與去識別 log。
 - 舊 `/flash` 任意命令工具已改為 redirect，不會進入可達 bundle。
 
 ## 目前資料與執行流程
@@ -68,10 +71,10 @@ names.yml
      或 bn.d.miui.com 瀏覽器下載後選擇本機 TGZ
   → MD5 驗證（若上游有提供）
   → TGZ inventory + FlashPlan preview
-  → 第二次單趟提取所需 images
   → 使用者點擊連接 WebUSB Fastboot
-  → preflight
-  → 逐筆執行
+  → 唯讀 preflight + 第二次單趟提取所需 images
+  → immutable ResolvedFlashPlan + fileToken/hash confirmation
+  → feature-gated executor 逐筆執行
   → 可選的獨立 lock confirmation
 ```
 
@@ -84,6 +87,7 @@ names.yml
 - File、FileSystem handle、WritableStream、USB device 與 image Map 不放入一般 Pinia deep-reactive state。
 - checksum mismatch 與缺少可信 checksum 是不同狀態；前者永久阻止，後者只有專用旗標與三重人工授權可放行非 lock 模式。
 - USB permission 只在使用者明確點擊後要求。
+- Vue component 不直接呼叫 transport write API；只有 orchestrator 可將有效 confirmation 交給 executor。
 - 正式建置的 `VITE_ENABLE_EXPERIMENTAL_FLASHING` 預設為 `false`；關閉時只保留下載、檢查與預覽，不掛載實體 Fastboot UI。
 - `VITE_ENABLE_FASTBOOT_DIAGNOSTICS` 獨立控制只讀 getvar 頁面；正式建置預設關閉，開啟時也不會啟用刷寫 UI。
 - `VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 獨立且預設關閉，URL、localStorage 與單一 checkbox 都不能繞過。
@@ -92,13 +96,13 @@ names.yml
 
 - `pnpm run type-check`：通過。
 - `pnpm run lint`：通過。
-- `pnpm run test`：31 個 test files、189 個測試通過。
+- `pnpm run test`：42 個 test files、318 個測試通過。
 - `pnpm run build`：通過，fastboot.js 產生獨立動態 chunk。
 - Build 仍有兩則來自既有 `@vueuse/core` 的 Rolldown pure-annotation 警告，不影響輸出。
 
 ## 尚未完成與已知限制
 
-- 已完成 physical readiness report、只讀 dry-run workflow、FlashImageSource、統一 partition resolver、feature-gated executor、cancel-requested、reconnect product/hash 驗證與 mock 測試。
+- 已完成 physical readiness report、只讀 dry-run workflow、FlashImageSource、統一 partition resolver、feature-gated executor、browser UI orchestration、confirmation token、cancel-requested、reconnect product/hash 驗證與 mock 測試。
 - Production 的 physical、destructive、Bootloader state change 與 mode transition capability 預設全部關閉。
 - 尚未對實體裝置執行 partition write；OPAL 與 Cepheus 目前僅為 fixture／mock dry-run 結果。
 - `format`、`-w`、lock、unlock、critical state change 與 EDL 仍需依人工驗證計畫逐階段測試。
@@ -125,4 +129,4 @@ names.yml
 
 ## 可直接交給 GPT 的摘要
 
-本專案是一個 Vue 3 + TypeScript 的 Xiaomi Web Flasher。ROM catalog、機型搜尋、MIUI/HyperOS 合併、地區/OS UI、Fastboot detail parser、逐 ROM CORS 探測與 Range 串流、`bn.d.miui.com` 瀏覽器 fallback、增量 MD5/SHA-256、TGZ/TAR streaming inventory、canonical BAT FlashPlan、動態載入 fastboot.js、集中 Flash policy、mock executor、reconnect、lock 二次確認與 log 匯出皆已完成。BAT parser 已結構化 product、anti-rollback 與 CRC guard，保留 literal Fastboot 原始順序，並將 SH 差異降為人工審查警告。checksum mismatch、未知 BAT/Fastboot/OEM、product 不符、locked bootloader、anti-rollback failure 或缺檔仍永久阻止刷寫。上游 MD5 為 Unknown 時只有獨立建置旗標與三重人工授權能放行非 lock 模式；正式建置預設關閉。下一步重點仍是受控實機 Fastboot 測試、確認 `format/-w` 語意與 fastbootd reconnect。
+本專案是一個 Vue 3 + TypeScript 的 Xiaomi Web Flasher。ROM catalog、機型搜尋、MIUI/HyperOS 合併、地區/OS UI、Fastboot detail parser、逐 ROM CORS 探測與 Range 串流、`bn.d.miui.com` 瀏覽器 fallback、增量 MD5/SHA-256、TGZ/TAR streaming inventory、canonical BAT FlashPlan、動態載入 fastboot.js、集中 Flash policy、physical browser orchestration、mock executor、reconnect 與去識別 log 匯出皆已完成。瀏覽器 UI 會把同一個 File/fileToken/evidence 與 immutable plan hash 綁定後才可呼叫 executor；Component 不直接持有或呼叫 transport。BAT parser 已結構化 product、anti-rollback 與 CRC guard，保留 literal Fastboot 原始順序，並將 SH 差異降為人工審查警告。checksum mismatch、動態命令、product 不符、locked bootloader、anti-rollback failure 或缺檔仍永久阻止刷寫。上游 MD5 為 Unknown 時只有獨立建置旗標與三重人工授權能放行非 lock 模式；正式建置預設關閉。下一步是依人工驗證文件進行受控實機 dry-run、單一 operation 與 fastbootd reconnect，而不是直接執行完整 flash_all。

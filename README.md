@@ -20,6 +20,8 @@ Web Flasher 是以 Vue 3、TypeScript、Pinia 與 Vite 開發的瀏覽器韌體�
 - 以 `flash_all*.bat` 作為唯一 canonical execution source，抽取 literal Fastboot 操作並辨識 product、anti-rollback 與 CRC guard；SH 只提供 semantic diff 與人工審查警告。
 - 第二次單趟串流只提取所選 FlashPlan 引用的 image。
 - Fastboot 套件動態載入，執行前檢查 product、unlocked、MD5、計畫與映像。
+- Physical runtime 已接入瀏覽器六步驟 UI：真實 `File`／integrity evidence／inspection／ParsedFlashPlan 會組合成 session input，完成使用者手勢連線、唯讀 dry-run、immutable plan 審查、風險確認、進度、停止與 reconnect 畫面。
+- 執行確認由 orchestration service 建立，並同時綁定目前 `fileToken` 與 `ResolvedFlashPlan hash`；重新選檔、切換模式、重新掃描或斷線都會使確認失效。
 - 分區操作依序執行、失敗立即停止；lock 需要刷寫全數成功後再次檢查與確認。
 - 進度、取消與預設不含 USB serial 的 JSON log 匯出。
 
@@ -84,7 +86,7 @@ VITE_BASE_PATH=/
 - `VITE_ENABLE_BOOTLOADER_STATE_CHANGES=true`：額外允許 lock／unlock／critical lock state change，仍需獨立二次確認。
 - `VITE_ENABLE_FASTBOOT_MODE_TRANSITIONS=true`：額外允許 EDL 等特殊模式切換，仍需獨立確認。
 
-實體 Fastboot 刷寫尚未完成裝置矩陣驗證。Fixture、mock、type-check 與 production build 通過不代表任何實體分區已驗證安全。工具不會啟動主機端 `fastboot.exe`、`adb.exe`、cmd、PowerShell 或 archive 內腳本；所有裝置寫入只能經由動態載入的 fastboot.js／WebUSB adapter，且不提供任意 Fastboot console。
+實體 Fastboot runtime 雖已接入 UI，仍未完成裝置矩陣驗證。Fixture、mock、type-check 與 production build 通過不代表任何實體分區已驗證安全。工具不會啟動主機端 `fastboot.exe`、`adb.exe`、cmd、PowerShell 或 archive 內腳本；所有裝置寫入只能經由 `PhysicalFastbootUiOrchestrator`、`PhysicalFastbootExecutor` 與動態載入的 fastboot.js／WebUSB adapter，且不提供任意 Fastboot console。
 
 本機唯讀實機測試建議使用：
 
