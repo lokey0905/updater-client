@@ -21,10 +21,17 @@ export interface XiaomiPackageScript {
   content: string
 }
 
+export interface XiaomiPackageAntiRollbackMetadata {
+  packageVersion: number
+  path: string
+  source: 'images/anti_version.txt'
+}
+
 export interface XiaomiPackageInspection {
   filename: string
   entries: XiaomiPackageInventoryEntry[]
   scripts: XiaomiPackageScript[]
+  antiRollback: XiaomiPackageAntiRollbackMetadata | null
   totalUncompressedBytes: number
   inspectedAt: string
 }

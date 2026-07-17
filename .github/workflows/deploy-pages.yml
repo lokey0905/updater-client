@@ -21,8 +21,10 @@ jobs:
     timeout-minutes: 15
     env:
       VITE_BASE_PATH: /updater-client/
-      VITE_ENABLE_EXPERIMENTAL_FLASHING: "false"
-      VITE_ENABLE_FASTBOOT_DIAGNOSTICS: "false"
+      VITE_ENABLE_EXPERIMENTAL_FLASHING: 'false'
+      VITE_ENABLE_FASTBOOT_DIAGNOSTICS: 'false'
+      VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE: 'false'
+      VITE_ENABLE_MIFLASH_COMPATIBILITY: 'false'
 
     steps:
       - name: Checkout

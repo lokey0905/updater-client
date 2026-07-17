@@ -2,6 +2,7 @@ import type { XiaomiFastbootRom, XiaomiOperatingSystem, XiaomiRomRegion } from '
 
 export type XiaomiRegionFilter = string
 export type XiaomiOsFilterValue = 'all' | 'hyperos' | 'miui'
+export type XiaomiReleaseChannelFilterValue = 'all' | 'stable' | 'development'
 
 export interface XiaomiRegionTabItem {
   key: XiaomiRegionFilter
@@ -15,6 +16,12 @@ export interface XiaomiOsFilterItem {
   label: string
   count: number
   operatingSystem: XiaomiOperatingSystem | null
+}
+
+export interface XiaomiReleaseChannelFilterItem {
+  value: XiaomiReleaseChannelFilterValue
+  label: string
+  count: number
 }
 
 const REGION_ORDER: XiaomiRomRegion[] = [
@@ -78,14 +85,25 @@ export function getDefaultXiaomiRegion(tabs: XiaomiRegionTabItem[]): XiaomiRegio
 export function filterXiaomiRoms(
   roms: XiaomiFastbootRom[],
   region: XiaomiRegionFilter,
-  operatingSystem: XiaomiOsFilterValue
+  operatingSystem: XiaomiOsFilterValue,
+  releaseChannel: XiaomiReleaseChannelFilterValue = 'all'
 ): XiaomiFastbootRom[] {
   return roms.filter((rom) => {
     const matchesRegion = region === 'all' || getRomRegionKey(rom) === region
     const matchesOperatingSystem =
       operatingSystem === 'all' || rom.operatingSystem.toLowerCase() === operatingSystem
-    return matchesRegion && matchesOperatingSystem
+    const channel = getXiaomiReleaseChannel(rom)
+    const matchesReleaseChannel = releaseChannel === 'all' || channel === releaseChannel
+    return matchesRegion && matchesOperatingSystem && matchesReleaseChannel
   })
+}
+
+export function getXiaomiReleaseChannel(
+  rom: XiaomiFastbootRom
+): Exclude<XiaomiReleaseChannelFilterValue, 'all'> | 'unknown' {
+  if (rom.branch === 'Stable') return 'stable'
+  if (['Stable Beta', 'Weekly', 'Public Beta'].includes(rom.branch)) return 'development'
+  return 'unknown'
 }
 
 export function getXiaomiOsFilters(
@@ -120,6 +138,44 @@ export function getXiaomiOsFilters(
             label: 'MIUI',
             count: miuiCount,
             operatingSystem: 'MIUI' as const
+          }
+        ]
+      : [])
+  ]
+}
+
+export function getXiaomiReleaseChannelFilters(
+  roms: XiaomiFastbootRom[],
+  region: XiaomiRegionFilter,
+  operatingSystem: XiaomiOsFilterValue
+): XiaomiReleaseChannelFilterItem[] {
+  const visibleRoms = filterXiaomiRoms(roms, region, operatingSystem)
+  const stableCount = visibleRoms.filter((rom) => getXiaomiReleaseChannel(rom) === 'stable').length
+  const developmentCount = visibleRoms.filter(
+    (rom) => getXiaomiReleaseChannel(rom) === 'development'
+  ).length
+
+  return [
+    {
+      value: 'all',
+      label: '全部',
+      count: visibleRoms.length
+    },
+    ...(stableCount
+      ? [
+          {
+            value: 'stable' as const,
+            label: '正式版',
+            count: stableCount
+          }
+        ]
+      : []),
+    ...(developmentCount
+      ? [
+          {
+            value: 'development' as const,
+            label: '開發版',
+            count: developmentCount
           }
         ]
       : [])

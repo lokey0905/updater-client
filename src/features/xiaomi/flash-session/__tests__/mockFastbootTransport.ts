@@ -8,12 +8,14 @@ import type { DeviceIdentity } from '@/core/transports/FlashTransport'
 export class MockFastbootTransport implements FastbootTransport {
   readonly protocol = 'fastboot' as const
   readonly calls: string[] = []
+  readonly variableReads: string[] = []
   readonly variables = new Map<string, string | null>([
     ['product', 'sea'],
     ['unlocked', 'yes'],
     ['secure', 'yes'],
     ['current-slot', 'a'],
     ['anti', '1'],
+    ['crc', null],
     ['is-userspace', 'no'],
     ['max-download-size', '0x10000000']
   ])
@@ -42,6 +44,7 @@ export class MockFastbootTransport implements FastbootTransport {
   }
 
   getVariable(name: string): Promise<string | null> {
+    this.variableReads.push(name)
     return Promise.resolve(this.variables.get(name) ?? null)
   }
 
@@ -76,6 +79,10 @@ export class MockFastbootTransport implements FastbootTransport {
 
   lockBootloader(command: FastbootLockCommand): Promise<void> {
     return this.record(`lock:${command}`)
+  }
+
+  executeOemCdms(): Promise<void> {
+    return this.record('oem cdms')
   }
 
   private record(value: string): Promise<void> {

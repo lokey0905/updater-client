@@ -20,6 +20,9 @@ export interface TarScanOptions {
   maxTotalBytes?: number
   onEntry?: (entry: TarEntry) => void | Promise<void>
   signal?: AbortSignal
+  /** Drain the decompressed source after the TAR end marker so upstream
+   * compressed-byte hashing observes the complete archive. */
+  drainAfterEnd?: boolean
 }
 
 export interface TarEntrySink {
@@ -86,6 +89,18 @@ class StreamByteReader {
 
   async cancel(): Promise<void> {
     await this.reader.cancel()
+  }
+
+  async drain(signal?: AbortSignal): Promise<void> {
+    this.chunks.length = 0
+    this.chunkOffset = 0
+    this.bufferedBytes = 0
+
+    while (!this.done) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      const next = await this.reader.read()
+      this.done = next.done
+    }
   }
 
   private async fill(minimum: number): Promise<void> {
@@ -203,7 +218,11 @@ export class TarStreamReader {
       while (true) {
         if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
         const header = await reader.readExactly(TAR_BLOCK_SIZE, true)
-        if (!header || isZeroBlock(header)) break
+        if (!header) break
+        if (isZeroBlock(header)) {
+          if (options.drainAfterEnd) await reader.drain(options.signal)
+          break
+        }
         verifyChecksum(header)
 
         const size = parseOctal(header, 124, 12)
@@ -290,6 +309,7 @@ export class TarStreamReader {
       await reader.cancel().catch(() => undefined)
       if (error instanceof DOMException && error.name === 'AbortError') throw error
       if (error instanceof TarStreamError) throw error
+      if (error instanceof Error) throw new TarStreamError(error.message)
       throw new TarStreamError('TAR 串流解析失敗。')
     }
   }

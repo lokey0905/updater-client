@@ -1,7 +1,7 @@
 import type { FastbootTransport, FlashProgress } from '@/core/transports/FastbootTransport'
 import { FastbootTransportError } from '@/core/transports/fastboot/FastbootTransportError'
 
-import type { XiaomiFlashOperation, XiaomiFlashPlan } from '../../flash-plan/types'
+import type { ResolvedXiaomiFlashPlan, XiaomiResolvedFlashOperation } from '../../flash-plan/types'
 import type { XiaomiFlashLogEntry } from '../types'
 
 export class XiaomiFlashExecutionError extends Error {
@@ -18,13 +18,13 @@ export class XiaomiFlashExecutionError extends Error {
 
 export interface XiaomiFlashExecutorCallbacks {
   onLog?: (entry: XiaomiFlashLogEntry) => void
-  onOperation?: (operation: XiaomiFlashOperation, index: number, total: number) => void
+  onOperation?: (operation: XiaomiResolvedFlashOperation, index: number, total: number) => void
   onProgress?: (progress: FlashProgress) => void
   onOperationComplete?: (index: number, total: number) => void
   onReconnectRequired?: (target: 'bootloader' | 'fastboot') => Promise<void>
 }
 
-function partitionOf(operation: XiaomiFlashOperation): string | null {
+function partitionOf(operation: XiaomiResolvedFlashOperation): string | null {
   return 'partition' in operation ? operation.partition : null
 }
 
@@ -33,12 +33,21 @@ function errorCategory(error: unknown): string {
 }
 
 function logEntry(
-  operation: XiaomiFlashOperation,
+  operation: XiaomiResolvedFlashOperation,
   operationIndex: number,
   status: XiaomiFlashLogEntry['status'],
   durationMs: number | null,
   error: unknown = null
 ): XiaomiFlashLogEntry {
+  const operationSource =
+    operation.type === 'oem'
+      ? { sourceScript: operation.sourceScript, sourceLine: operation.sourceLine }
+      : 'source' in operation && operation.source
+        ? {
+            sourceScript: operation.source.sourceScript,
+            sourceLine: operation.source.sourceLineStart
+          }
+        : { sourceScript: null, sourceLine: null }
   return {
     timestamp: new Date().toISOString(),
     operationIndex,
@@ -47,14 +56,15 @@ function logEntry(
     status,
     durationMs,
     errorCategory: error ? errorCategory(error) : null,
-    message: error instanceof Error ? error.message : null
+    message: error instanceof Error ? error.message : null,
+    ...operationSource
   }
 }
 
 export class XiaomiFlashExecutor {
   async executeMain(
     transport: FastbootTransport,
-    plan: XiaomiFlashPlan,
+    plan: ResolvedXiaomiFlashPlan,
     files: ReadonlyMap<string, File>,
     options: XiaomiFlashExecutorCallbacks & { signal?: AbortSignal } = {}
   ): Promise<XiaomiFlashLogEntry[]> {
@@ -113,7 +123,7 @@ export class XiaomiFlashExecutor {
 
   async executeLock(
     transport: FastbootTransport,
-    operation: Extract<XiaomiFlashOperation, { type: 'lock-bootloader' }>,
+    operation: Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>,
     originalIndex: number,
     onLog?: (entry: XiaomiFlashLogEntry) => void
   ): Promise<XiaomiFlashLogEntry[]> {
@@ -148,7 +158,7 @@ export class XiaomiFlashExecutor {
 
   async executePostLock(
     transport: FastbootTransport,
-    plan: XiaomiFlashPlan,
+    plan: ResolvedXiaomiFlashPlan,
     onLog?: (entry: XiaomiFlashLogEntry) => void
   ): Promise<XiaomiFlashLogEntry[]> {
     const lockIndex = plan.operations.findIndex((operation) => operation.type === 'lock-bootloader')
@@ -180,23 +190,11 @@ export class XiaomiFlashExecutor {
 
   private async executeOperation(
     transport: FastbootTransport,
-    operation: XiaomiFlashOperation,
+    operation: XiaomiResolvedFlashOperation,
     files: ReadonlyMap<string, File>,
     callbacks: XiaomiFlashExecutorCallbacks
   ): Promise<void> {
     switch (operation.type) {
-      case 'assert-product': {
-        const product = await transport.getVariable('product')
-        if (
-          !product ||
-          !operation.allowedProducts.some(
-            (allowed) => allowed.toLowerCase() === product.trim().toLowerCase()
-          )
-        ) {
-          throw new Error(`裝置 product（${product ?? 'unknown'}）未通過腳本 assertion。`)
-        }
-        return
-      }
       case 'flash': {
         const file = files.get(operation.archivePath)
         if (!file) throw new Error(`缺少映像：${operation.archivePath}`)
@@ -218,6 +216,13 @@ export class XiaomiFlashExecutor {
       }
       case 'lock-bootloader':
         throw new Error('Lock operation 不可出現在主要刷寫流程。')
+      case 'oem':
+        if (operation.command !== 'cdms' || operation.args.length > 0) {
+          throw new Error(`OEM 指令不在受限執行 allowlist：${operation.rawCommand}`)
+        }
+        return transport.executeOemCdms()
+      case 'flashing':
+        throw new Error(`flashing 指令不可在主要操作序列執行：${operation.rawCommand}`)
     }
   }
 }

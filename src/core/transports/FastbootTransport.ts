@@ -25,4 +25,5 @@ export interface FastbootTransport extends FlashTransport {
   setActive(slot: string): Promise<void>
   reboot(target?: 'bootloader' | 'fastboot'): Promise<void>
   lockBootloader(command: FastbootLockCommand): Promise<void>
+  executeOemCdms(): Promise<void>
 }

@@ -1,8 +1,12 @@
 import type { ParsedXiaomiFlashScript } from '../types'
-import { parseXiaomiScriptLines } from './normalizeFlashOperation'
+import { parseXiaomiScriptLines, type ParseXiaomiScriptOptions } from './normalizeFlashOperation'
 
 export class XiaomiShellParser {
-  parse(sourceScript: string, content: string): ParsedXiaomiFlashScript {
-    return parseXiaomiScriptLines(sourceScript, content, 'shell')
+  parse(
+    sourceScript: string,
+    content: string,
+    options: ParseXiaomiScriptOptions = {}
+  ): ParsedXiaomiFlashScript {
+    return parseXiaomiScriptLines(sourceScript, content, 'shell', options)
   }
 }

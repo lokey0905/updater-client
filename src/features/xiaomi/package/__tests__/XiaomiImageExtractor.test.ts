@@ -67,25 +67,43 @@ class MemoryDirectoryHandle implements XiaomiExtractionDirectoryHandle {
 function plan(): XiaomiFlashPlan {
   return {
     mode: 'clean-all',
+    policyMode: 'strict',
+    canonicalScript: 'sea_global_images/flash_all.bat',
     sourceScript: 'sea_global_images/flash_all.bat',
+    shellScript: null,
     operations: [
       { type: 'flash', partition: 'boot', archivePath: 'images/boot.img' },
       { type: 'flash', partition: 'vbmeta', archivePath: 'images/vbmeta.img' }
     ],
     referencedFiles: ['images/boot.img', 'images/vbmeta.img'],
     missingFiles: [],
+    issues: [],
+    vendorCommandWarnings: [],
     unsupportedLines: [],
     ignoredLines: [],
     expectedProducts: ['sea'],
+    shellDiff: {
+      onlyInBatch: [],
+      onlyInShell: [],
+      reordered: [],
+      conflicting: [],
+      assertionDifferences: [],
+      conditionalDifferences: [],
+      warnings: [],
+      hasDifferences: false,
+      severity: 'none'
+    },
     effects: {
       wipesUserdata: false,
       wipesMetadata: false,
       locksBootloader: false,
       changesSlot: false,
       requiresFastbootd: false,
-      flashesCriticalPartitions: true
+      flashesCriticalPartitions: true,
+      containsVendorCommands: false
     },
-    executable: true
+    executable: true,
+    compatibilityCandidate: false
   }
 }
 
@@ -106,6 +124,7 @@ describe('XiaomiImageExtractor', () => {
         { path: 'sea_global_images/images/super.img', size: 1024 * 1024, type: 'file' }
       ],
       scripts: [],
+      antiRollback: null,
       totalUncompressedBytes: 1024 * 1024 + 46,
       inspectedAt: new Date(0).toISOString()
     }

@@ -88,8 +88,11 @@ describe('WebUsbFastbootTransport', () => {
     await transport.erase('metadata')
     await transport.setActive('b')
     await transport.lockBootloader('flashing lock')
+    await transport.executeOemCdms()
 
-    expect(device.commands).toEqual(['erase:metadata', 'set_active:b', 'flashing lock'])
+    expect(device.commands).toEqual(['erase:metadata', 'set_active:b', 'flashing lock', 'oem cdms'])
+    expect('runRawFastbootCommand' in transport).toBe(false)
+    expect('runOemCommand' in transport).toBe(false)
   })
 
   it('keeps format and wipe unavailable until real-device semantics are verified', async () => {

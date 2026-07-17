@@ -9,10 +9,6 @@ defineProps<{
   details?: XiaomiFastbootRomDetails | null
   detailsError?: string | null
 }>()
-
-defineEmits<{
-  readDetails: []
-}>()
 </script>
 
 <template>
@@ -45,14 +41,13 @@ defineEmits<{
         <dd class="mt-1">{{ rom.sizeText ?? '—' }}</dd>
       </div>
     </dl>
-    <button
-      class="bg-brand-primary mt-5 rounded-xl px-5 py-2.5 text-sm font-medium text-white disabled:opacity-60"
-      :disabled="loadingDetails"
-      type="button"
-      @click="$emit('readDetails')"
+    <p
+      v-if="loadingDetails"
+      class="mt-5 rounded-xl bg-black/5 px-4 py-3 text-sm text-black/65 dark:bg-white/5 dark:text-white/65"
+      aria-live="polite"
     >
-      {{ loadingDetails ? '讀取中…' : '讀取 ROM 詳細資料' }}
-    </button>
+      正在自動讀取 ROM 詳細資料…
+    </p>
 
     <p
       v-if="detailsError"

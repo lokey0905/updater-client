@@ -1,60 +1,47 @@
+import { BrowserFileHashService } from '@/core/download/BrowserFileHashService'
+import type { FileHashService } from '@/core/download/FileHashService'
+import { getRomIntegrityStatus, type RomIntegrityEvidence } from '@/core/download/RomIntegrity'
+
+import { checkXiaomiRomFileSize } from './XiaomiRomFileSizePolicy'
+
 export interface XiaomiLocalTgzVerificationProgress {
   bytesRead: number
   totalBytes: number
   percent: number
 }
 
-export class XiaomiLocalTgzVerificationError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'XiaomiLocalTgzVerificationError'
-  }
-}
-
 export class XiaomiLocalTgzVerifier {
+  private readonly hashService: FileHashService
+
+  constructor(hashService: FileHashService = new BrowserFileHashService()) {
+    this.hashService = hashService
+  }
+
   async verify(
     file: File,
-    expectedMd5: string,
+    expectedMd5: string | null,
+    expectedSizeText: string | null,
+    checksumReferenceSource: string | null,
     options: {
       signal?: AbortSignal
       onProgress?: (progress: XiaomiLocalTgzVerificationProgress) => void
     } = {}
-  ): Promise<string> {
-    const { default: forge } = await import('node-forge')
-    const digest = forge.md.md5.create()
-    const reader = file.stream().getReader()
-    let bytesRead = 0
+  ): Promise<RomIntegrityEvidence> {
+    const hashes = await this.hashService.calculate(file, {
+      // A local SHA-256 is useful as an audit fingerprint only when no trusted checksum exists.
+      calculateSha256: expectedMd5 === null,
+      signal: options.signal,
+      onProgress: options.onProgress
+    })
+    const sizeCheck = checkXiaomiRomFileSize(file.size, expectedSizeText)
 
-    try {
-      while (true) {
-        if (options.signal?.aborted) {
-          await reader.cancel()
-          throw new DOMException('Aborted', 'AbortError')
-        }
-        const chunk = await reader.read()
-        if (chunk.done) break
-        const blockSize = 32 * 1024
-        for (let offset = 0; offset < chunk.value.length; offset += blockSize) {
-          const block = chunk.value.subarray(offset, offset + blockSize)
-          let binary = ''
-          for (const byte of block) binary += String.fromCharCode(byte)
-          digest.update(binary, 'raw')
-        }
-        bytesRead += chunk.value.byteLength
-        options.onProgress?.({
-          bytesRead,
-          totalBytes: file.size,
-          percent: file.size > 0 ? Math.min(100, (bytesRead / file.size) * 100) : 100
-        })
-      }
-    } finally {
-      reader.releaseLock()
+    return {
+      status: getRomIntegrityStatus(expectedMd5, hashes.md5),
+      calculatedMd5: hashes.md5,
+      calculatedSha256: hashes.sha256,
+      checksumReferenceSource,
+      fileSizeBytes: file.size,
+      sizeCheckPassed: sizeCheck.passed
     }
-
-    const calculated = digest.digest().toHex().toLowerCase()
-    if (calculated !== expectedMd5.toLowerCase()) {
-      throw new XiaomiLocalTgzVerificationError('本機 TGZ 的 MD5 與 ROM 詳細資料不符。')
-    }
-    return calculated
   }
 }

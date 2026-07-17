@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
   createSafeXiaomiRomMirror,
-  isXiaomiDownloadMirror,
+  hasSafeXiaomiRomSource,
+  isXiaomiBrowserDownloadMirror,
+  isXiaomiStreamingDownloadMirror,
   isValidXiaomiFastbootFilename,
   XIAOMI_MD5_PATTERN
 } from '../utils/romDownloadSafety'
@@ -32,17 +34,36 @@ describe('ROM download safety', () => {
     expect(XIAOMI_MD5_PATTERN.test('0068aafcca')).toBe(false)
   })
 
-  it('marks only bn.d.miui.com as the selectable download mirror', () => {
-    const preferred = createSafeXiaomiRomMirror(
+  it('separates probeable streaming mirrors from the browser-download fallback', () => {
+    const streaming = createSafeXiaomiRomMirror(
+      `https://cdnorg.d.miui.com/OS1.0.8.0/${filename}`,
+      filename
+    )
+    const fallback = createSafeXiaomiRomMirror(
       `https://bn.d.miui.com/OS1.0.8.0/${filename}`,
       filename
     )
-    const throttled = createSafeXiaomiRomMirror(
+    const alternate = createSafeXiaomiRomMirror(
       `https://bigota.d.miui.com/OS1.0.8.0/${filename}`,
       filename
     )
 
-    expect(preferred && isXiaomiDownloadMirror(preferred)).toBe(true)
-    expect(throttled && isXiaomiDownloadMirror(throttled)).toBe(false)
+    expect(streaming && isXiaomiStreamingDownloadMirror(streaming)).toBe(true)
+    expect(streaming && isXiaomiBrowserDownloadMirror(streaming)).toBe(false)
+    expect(fallback && isXiaomiBrowserDownloadMirror(fallback)).toBe(true)
+    expect(fallback && isXiaomiStreamingDownloadMirror(fallback)).toBe(false)
+    expect(alternate && isXiaomiStreamingDownloadMirror(alternate)).toBe(true)
+  })
+
+  it('requires at least one HTTPS allowlisted mirror whose basename matches the ROM filename', () => {
+    const safe = createSafeXiaomiRomMirror(`https://bn.d.miui.com/${filename}`, filename)
+
+    expect(safe && hasSafeXiaomiRomSource([safe], filename)).toBe(true)
+    expect(
+      hasSafeXiaomiRomSource(
+        [{ id: 'unsafe', hostname: 'evil.example', url: `https://evil.example/${filename}` }],
+        filename
+      )
+    ).toBe(false)
   })
 })

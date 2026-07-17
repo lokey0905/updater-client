@@ -18,4 +18,10 @@ describe('feature flags', () => {
     expect(diagnostics).toBe(true)
     expect(flashing).toBe(false)
   })
+
+  it('keeps the unverified ROM override disabled unless explicitly set to true', () => {
+    expect(parseBooleanFeatureFlag(undefined)).toBe(false)
+    expect(parseBooleanFeatureFlag('false')).toBe(false)
+    expect(parseBooleanFeatureFlag('true')).toBe(true)
+  })
 })

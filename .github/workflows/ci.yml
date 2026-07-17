@@ -9,8 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      VITE_ENABLE_EXPERIMENTAL_FLASHING: "false"
-      VITE_ENABLE_FASTBOOT_DIAGNOSTICS: "false"
+      VITE_ENABLE_EXPERIMENTAL_FLASHING: 'false'
+      VITE_ENABLE_FASTBOOT_DIAGNOSTICS: 'false'
+      VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE: 'false'
+      VITE_ENABLE_MIFLASH_COMPATIBILITY: 'false'
 
     steps:
       - name: Checkout
@@ -35,6 +37,9 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      - name: Format check
+        run: pnpm run format:check
+
       - name: Test
         run: pnpm run test
 
@@ -43,6 +48,12 @@ jobs:
 
       - name: Build read-only Fastboot diagnostics
         env:
-          VITE_ENABLE_FASTBOOT_DIAGNOSTICS: "true"
-          VITE_ENABLE_EXPERIMENTAL_FLASHING: "false"
+          VITE_ENABLE_FASTBOOT_DIAGNOSTICS: 'true'
+          VITE_ENABLE_EXPERIMENTAL_FLASHING: 'false'
+        run: pnpm run build
+
+      - name: Build MiFlash compatibility preview
+        env:
+          VITE_ENABLE_MIFLASH_COMPATIBILITY: 'true'
+          VITE_ENABLE_EXPERIMENTAL_FLASHING: 'false'
         run: pnpm run build

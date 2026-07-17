@@ -8,6 +8,7 @@ import {
 } from '../parsers/normalizeFlashOperation'
 import { XiaomiShellParser } from '../parsers/XiaomiShellParser'
 import { XiaomiFlashPlanService } from '../services/XiaomiFlashPlanService'
+import { getXiaomiOperationKey } from '../services/scriptSemanticDiff'
 
 const batchScript = `@echo off
 fastboot %* getvar product 2>&1 | findstr /r /c:"^product: *sea" || exit /B 1
@@ -39,6 +40,7 @@ function inspection(overrides: Partial<XiaomiPackageInspection> = {}): XiaomiPac
       { path: 'rom/flash_all.bat', basename: 'flash_all.bat', content: batchScript },
       { path: 'rom/flash_all.sh', basename: 'flash_all.sh', content: shellScript }
     ],
+    antiRollback: null,
     totalUncompressedBytes: 2048,
     inspectedAt: '2026-07-10T00:00:00.000Z',
     ...overrides
@@ -83,8 +85,10 @@ describe('Xiaomi BAT and shell parsers', () => {
   it('normalizes the equivalent shell operations', () => {
     const parsed = new XiaomiShellParser().parse('rom/flash_all.sh', shellScript)
     expect(parsed.unsupportedLines).toEqual([])
-    expect(parsed.operations).toEqual(
-      new XiaomiBatchParser().parse('rom/flash_all.bat', batchScript).operations
+    expect(parsed.operations.map(getXiaomiOperationKey)).toEqual(
+      new XiaomiBatchParser()
+        .parse('rom/flash_all.bat', batchScript)
+        .operations.map(getXiaomiOperationKey)
     )
   })
 
@@ -107,6 +111,41 @@ describe('Xiaomi BAT and shell parsers', () => {
 
     expect(parsed.operations).toHaveLength(0)
     expect(parsed.unsupportedLines[0]?.reason).toContain('額外 Fastboot')
+  })
+
+  it('normalizes official OPAL shell guards and paths without hiding state-changing commands', () => {
+    const opalShellFragment = `SCRIPT_PATH=$(dirname $0)
+handle_error(){
+    echo $@
+    exit 2;
+}
+fastboot $* getvar product 2>&1 | grep "opal"
+if [ $? -ne 0 ] ; then echo "Missmatching image and device"; exit 1; fi
+fastboot $* flash preloader_a \${SCRIPT_PATH}/images/preloader_opal.bin || handle_error flash preloader_a error
+fastboot $* flash boot_a \`dirname $0\`/images/boot.img
+if [ $? -ne 0 ] ; then echo "Flash boot_a error"; exit 1; fi
+fastboot $* flash userdata \`dirname $0\`/images/userdata.img
+if [ $? -ne 0 ] ; then echo "Flash userdata error"; exit 1; fi
+fastboot $* oem cdms
+`
+    const parsed = new XiaomiShellParser().parse('rom/flash_all.sh', opalShellFragment)
+
+    expect(parsed.expectedProducts).toEqual(['opal'])
+    expect(parsed.operations.map(getXiaomiOperationKey)).toEqual([
+      'assert-product:opal',
+      'flash:preloader_a:images/preloader_opal.bin',
+      'flash:boot_a:images/boot.img',
+      'flash:userdata:images/userdata.img',
+      'vendor-command:oem:cdms'
+    ])
+    expect(parsed.unsupportedLines).toEqual([])
+    expect(parsed.issues).toContainEqual(
+      expect.objectContaining({
+        blockType: 'xiaomi-oem-cdms',
+        severity: 'high',
+        blocking: false
+      })
+    )
   })
 })
 
@@ -149,7 +188,7 @@ describe('XiaomiFlashPlanService', () => {
     expect(plan?.missingFiles).toEqual(['images/vendor.img'])
   })
 
-  it('blocks BAT and SH operation mismatches', () => {
+  it('keeps BAT canonical and reports SH operation mismatches without reordering BAT', () => {
     const mismatchedShell = shellScript.replace('flash boot', 'flash vendor_boot')
     const data = inspection({
       scripts: [
@@ -161,10 +200,30 @@ describe('XiaomiFlashPlanService', () => {
         }
       ]
     })
-    const [plan] = new XiaomiFlashPlanService().createPlans(data)
+    const [plan] = new XiaomiFlashPlanService('miflash-compatibility').createPlans(data)
 
+    expect(plan?.executable).toBe(true)
+    expect(plan?.canonicalScript).toBe('rom/flash_all.bat')
+    expect(plan?.shellDiff.severity).toBe('high')
+    expect(plan?.shellDiff.onlyInBatch.map((entry) => entry.key)).toContain(
+      'flash:boot:images/boot.img'
+    )
+    expect(plan?.shellDiff.onlyInShell.map((entry) => entry.key)).toContain(
+      'flash:vendor_boot:images/boot.img'
+    )
+  })
+
+  it('never uses an SH-only package as an executable canonical plan', () => {
+    const data = inspection({
+      scripts: [{ path: 'rom/flash_all.sh', basename: 'flash_all.sh', content: shellScript }]
+    })
+    const [plan] = new XiaomiFlashPlanService('miflash-compatibility').createPlans(data)
+
+    expect(plan?.canonicalScript).toBeNull()
     expect(plan?.executable).toBe(false)
-    expect(plan?.unsupportedLines.some((item) => item.reason.includes('不一致'))).toBe(true)
+    expect(plan?.unsupportedLines).toContainEqual(
+      expect.objectContaining({ reason: expect.stringContaining('canonical flash_all*.bat') })
+    )
   })
 
   it('derives lock effects without hiding the lock operation', () => {
@@ -181,9 +240,27 @@ describe('XiaomiFlashPlanService', () => {
     const [plan] = new XiaomiFlashPlanService().createPlans(data)
     expect(plan?.mode).toBe('clean-all-and-lock')
     expect(plan?.effects.locksBootloader).toBe(true)
-    expect(plan?.operations).toContainEqual({
-      type: 'lock-bootloader',
-      command: 'flashing lock'
+    expect(plan?.operations).toContainEqual(
+      expect.objectContaining({ type: 'lock-bootloader', command: 'flashing lock' })
+    )
+  })
+
+  it('treats flashing userdata.img as destructive to user data', () => {
+    const data = inspection({
+      entries: [
+        { path: 'rom/images/userdata.img', size: 1024, type: 'file' },
+        { path: 'rom/flash_all.bat', size: 128, type: 'file' }
+      ],
+      scripts: [
+        {
+          path: 'rom/flash_all.bat',
+          basename: 'flash_all.bat',
+          content:
+            'fastboot getvar product 2>&1 | findstr "opal"\nfastboot flash userdata images\\userdata.img\n'
+        }
+      ]
     })
+
+    expect(new XiaomiFlashPlanService().createPlans(data)[0]?.effects.wipesUserdata).toBe(true)
   })
 })

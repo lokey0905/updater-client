@@ -1,16 +1,27 @@
 import type { DownloadProgress } from './DownloadProgress'
+import type { RomIntegrityStatus } from './RomIntegrity'
 
 export interface DownloadRequest {
   filename: string
   url: string
   expectedMd5: string | null
+  checksumReferenceSource: string | null
+  resumable?: boolean
+  /** Defer hashing to the single-pass archive processing pipeline. */
+  deferIntegrity?: boolean
 }
 
 export interface DownloadResult {
   filename: string
   bytesWritten: number
-  md5: string
-  checksumVerified: boolean
+  integrityStatus: RomIntegrityStatus
+  calculatedMd5: string | null
+  calculatedSha256: string | null
+  checksumReferenceSource: string | null
+}
+
+export interface DownloadedFile extends DownloadResult {
+  file: File
 }
 
 export interface DownloadOptions {
@@ -19,5 +30,8 @@ export interface DownloadOptions {
 }
 
 export interface DownloadService {
-  download(request: DownloadRequest, options?: DownloadOptions): Promise<DownloadResult>
+  download(request: DownloadRequest, options?: DownloadOptions): Promise<DownloadedFile>
+  pause?(): void
+  resume?(): void
+  acknowledgeSlowWarning?(): void
 }

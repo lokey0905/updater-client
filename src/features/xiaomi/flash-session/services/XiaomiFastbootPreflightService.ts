@@ -1,12 +1,18 @@
 import type { FastbootTransport } from '@/core/transports/FastbootTransport'
+import type { RomIntegrityEvidence } from '@/core/download/RomIntegrity'
 import {
   FASTBOOT_PREFLIGHT_VARIABLES,
   type FastbootDeviceIdentity,
   type FastbootPreflightVariable
 } from '@/core/transports/fastboot/FastbootDeviceIdentity'
 
-import type { XiaomiFlashPlan } from '../../flash-plan/types'
-import type { XiaomiPreflightIssue, XiaomiPreflightResult } from '../types'
+import type { ResolvedXiaomiFlashPlan, XiaomiFlashPlan } from '../../flash-plan/types'
+import {
+  XiaomiFlashPlanResolutionError,
+  XiaomiFlashPlanResolver
+} from '../../flash-plan/services/XiaomiFlashPlanResolver'
+import type { XiaomiPreflightResult } from '../types'
+import { evaluateRomFlashPolicy } from './romFlashPolicy'
 
 const UNLOCKED_VALUES = new Set(['1', 'yes', 'true', 'unlocked'])
 const LOCKED_VALUES = new Set(['0', 'no', 'false', 'locked'])
@@ -22,12 +28,27 @@ async function readVariable(
   }
 }
 
+function getBootloaderState(value: string | null): 'unlocked' | 'locked' | 'unknown' {
+  const normalized = value?.trim().toLowerCase() ?? null
+  if (normalized && UNLOCKED_VALUES.has(normalized)) return 'unlocked'
+  if (normalized && LOCKED_VALUES.has(normalized)) return 'locked'
+  return 'unknown'
+}
+
 export class XiaomiFastbootPreflightService {
+  private readonly resolver = new XiaomiFlashPlanResolver()
+
   async inspect(
     transport: FastbootTransport,
     plan: XiaomiFlashPlan,
     files: ReadonlyMap<string, File>,
-    md5Verified: boolean
+    options: {
+      integrity: RomIntegrityEvidence
+      tgzSafetyPassed: boolean
+      sourceSafetyPassed: boolean
+      allowUnverifiedRomOverride: boolean
+      unverifiedRomOverrideAccepted: boolean
+    }
   ): Promise<XiaomiPreflightResult> {
     const values = await Promise.all(
       FASTBOOT_PREFLIGHT_VARIABLES.map(
@@ -40,73 +61,61 @@ export class XiaomiFastbootPreflightService {
       ...(variables.product ? { product: variables.product } : {}),
       variables
     }
-    const issues: XiaomiPreflightIssue[] = []
-
-    if (!plan.executable) {
-      issues.push({ code: 'plan-not-executable', message: '所選 FlashPlan 不可執行。' })
-    }
     const missingFiles = plan.referencedFiles.filter((path) => !files.has(path))
-    if (plan.missingFiles.length > 0 || missingFiles.length > 0) {
-      issues.push({ code: 'missing-files', message: '尚未提取所有腳本引用的映像檔。' })
-    }
-    if (!md5Verified) {
-      issues.push({ code: 'md5-not-verified', message: 'TGZ 尚未通過 MD5 驗證。' })
-    }
-    if (plan.expectedProducts.length === 0) {
-      issues.push({
-        code: 'missing-product-assertion',
-        message: '腳本沒有可用的 product assertion。'
-      })
-    } else if (
-      !variables.product ||
-      !plan.expectedProducts.some(
-        (product) => product.toLowerCase() === variables.product?.trim().toLowerCase()
-      )
-    ) {
-      issues.push({
-        code: 'product-mismatch',
-        message: `裝置 product（${variables.product ?? 'unknown'}）與 ROM 不符。`
-      })
-    }
-
-    const unlocked = variables.unlocked?.trim().toLowerCase() ?? null
-    if (!unlocked || (!UNLOCKED_VALUES.has(unlocked) && !LOCKED_VALUES.has(unlocked))) {
-      issues.push({
-        code: 'bootloader-state-unknown',
-        message: '無法確認 Bootloader 是否已解鎖。'
-      })
-    } else if (LOCKED_VALUES.has(unlocked)) {
-      issues.push({ code: 'bootloader-locked', message: 'Bootloader 尚未解鎖。' })
-    }
-
-    if (
-      plan.operations.some(
-        (operation) => operation.type === 'set-active' && operation.slot === 'other'
-      )
-    ) {
-      issues.push({ code: 'unsupported-slot', message: '腳本包含無法安全辨識的 slot。' })
-    }
-
-    if (
-      plan.operations.some((operation) => operation.type === 'format' || operation.type === 'wipe')
-    ) {
-      issues.push({
-        code: 'unverified-write-semantics',
-        message: 'format 與 fastboot -w 尚未完成實體裝置語義驗證，目前只允許預覽。'
-      })
-    }
-
     const lockIndex = plan.operations.findIndex((operation) => operation.type === 'lock-bootloader')
-    if (
+    const hasUnsafePostLockOperation =
       lockIndex >= 0 &&
       plan.operations.slice(lockIndex + 1).some((operation) => operation.type !== 'reboot')
-    ) {
-      issues.push({
-        code: 'plan-not-executable',
-        message: '重新鎖定命令後包含非 reboot 操作，無法安全分離鎖定階段。'
-      })
-    }
+    const policyPlan = hasUnsafePostLockOperation ? { ...plan, executable: false } : plan
 
-    return { passed: issues.length === 0, identity, issues }
+    const productMatches =
+      Boolean(variables.product) &&
+      plan.expectedProducts.some(
+        (product) => product.toLowerCase() === variables.product?.trim().toLowerCase()
+      )
+    let resolvedPlan: ResolvedXiaomiFlashPlan | null = null
+    let resolutionError: XiaomiFlashPlanResolutionError | null = null
+    try {
+      resolvedPlan = this.resolver.resolve(plan, {
+        product: variables.product,
+        anti: variables.anti,
+        crc: variables.crc
+      })
+    } catch (error: unknown) {
+      if (error instanceof XiaomiFlashPlanResolutionError) resolutionError = error
+      else throw error
+    }
+    const hasAntiAssertion = plan.operations.some(
+      (operation) => operation.type === 'assert-anti-rollback'
+    )
+    const antiRollbackPolicyPassed =
+      !hasAntiAssertion || resolutionError?.code !== 'anti-rollback-failure'
+    const resolvedPolicyPlan =
+      resolutionError?.code === 'unresolved-conditional' ||
+      resolutionError?.code === 'plan-not-executable'
+        ? { ...policyPlan, executable: false }
+        : policyPlan
+    const policyContext = {
+      integrity: options.integrity,
+      plan: resolvedPolicyPlan,
+      missingExtractedFiles: missingFiles,
+      tgzSafetyPassed: options.tgzSafetyPassed,
+      sourceSafetyPassed: options.sourceSafetyPassed,
+      productMatches,
+      bootloaderState: getBootloaderState(variables.unlocked),
+      antiRollbackPolicyPassed,
+      allowUnverifiedRomOverride: options.allowUnverifiedRomOverride,
+      unverifiedRomOverrideAccepted: options.unverifiedRomOverrideAccepted
+    } as const
+    const policy = evaluateRomFlashPolicy(policyContext)
+
+    return {
+      passed: policy.allowed,
+      identity,
+      issues: policy.hardBlockReasons,
+      policy,
+      policyContext,
+      resolvedPlan
+    }
   }
 }

@@ -1,8 +1,13 @@
 import type { ParsedXiaomiFlashScript } from '../types'
-import { parseXiaomiScriptLines } from './normalizeFlashOperation'
+import type { ParseXiaomiScriptOptions } from './normalizeFlashOperation'
+import { parseXiaomiBatchDialect } from './parseXiaomiBatchDialect'
 
 export class XiaomiBatchParser {
-  parse(sourceScript: string, content: string): ParsedXiaomiFlashScript {
-    return parseXiaomiScriptLines(sourceScript, content, 'batch')
+  parse(
+    sourceScript: string,
+    content: string,
+    options: ParseXiaomiScriptOptions = {}
+  ): ParsedXiaomiFlashScript {
+    return parseXiaomiBatchDialect(sourceScript, content, options)
   }
 }

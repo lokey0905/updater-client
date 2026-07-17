@@ -1,7 +1,13 @@
+import type { SlowThroughputWarning } from './SlowThroughputPolicy'
+
 export type DownloadPhase =
   | 'idle'
-  | 'choosing-destination'
+  | 'checking-source'
+  | 'preparing-destination'
   | 'downloading'
+  | 'switching-mirror'
+  | 'browser-fallback'
+  | 'paused'
   | 'verifying'
   | 'completed'
   | 'cancelled'
@@ -13,11 +19,15 @@ export interface DownloadProgress {
   bytesReceived: number
   totalBytes: number | null
   percent: number | null
+  speedBytesPerSecond?: number | null
+  etaSeconds?: number | null
+  slowWarning?: SlowThroughputWarning | null
 }
 
 export const idleDownloadProgress: DownloadProgress = {
   phase: 'idle',
   bytesReceived: 0,
   totalBytes: null,
-  percent: null
+  percent: null,
+  slowWarning: null
 }

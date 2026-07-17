@@ -4,5 +4,9 @@ export function parseBooleanFeatureFlag(value: unknown): boolean {
 
 export const featureFlags = Object.freeze({
   experimentalFlashing: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_EXPERIMENTAL_FLASHING),
-  fastbootDiagnostics: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_FASTBOOT_DIAGNOSTICS)
+  fastbootDiagnostics: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_FASTBOOT_DIAGNOSTICS),
+  allowUnverifiedRomOverride: parseBooleanFeatureFlag(
+    import.meta.env.VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE
+  ),
+  miflashCompatibility: parseBooleanFeatureFlag(import.meta.env.VITE_ENABLE_MIFLASH_COMPATIBILITY)
 })

@@ -14,9 +14,11 @@ import { useXiaomiPackageInspectionStore } from '../../package/stores/xiaomiPack
 import XiaomiRomDownloadPanel from '../../rom-details/components/XiaomiRomDownloadPanel.vue'
 import { useXiaomiRomDownloadStore } from '../../rom-details/stores/xiaomiRomDownload'
 import { useXiaomiRomDetailsStore } from '../../rom-details/stores/xiaomiRomDetails'
+import { hasSafeXiaomiRomSource } from '../../rom-details/utils/romDownloadSafety'
 import XiaomiDeviceCombobox from '../components/XiaomiDeviceCombobox.vue'
 import XiaomiOsFilter from '../components/XiaomiOsFilter.vue'
 import XiaomiRegionNavigator from '../components/XiaomiRegionNavigator.vue'
+import XiaomiReleaseChannelFilter from '../components/XiaomiReleaseChannelFilter.vue'
 import XiaomiRomCatalogError from '../components/XiaomiRomCatalogError.vue'
 import XiaomiRomEmptyState from '../components/XiaomiRomEmptyState.vue'
 import XiaomiRomList from '../components/XiaomiRomList.vue'
@@ -26,8 +28,10 @@ import {
   filterXiaomiRoms,
   getDefaultXiaomiRegion,
   getXiaomiOsFilters,
+  getXiaomiReleaseChannelFilters,
   getXiaomiRegionTabs,
   type XiaomiOsFilterValue,
+  type XiaomiReleaseChannelFilterValue,
   type XiaomiRegionFilter
 } from '../services/romBrowserService'
 import { useXiaomiRomCatalogStore } from '../stores/xiaomiRomCatalog'
@@ -43,6 +47,7 @@ const packageInspectionStore = useXiaomiPackageInspectionStore()
 const flashSessionStore = useXiaomiFlashSessionStore()
 const experimentalFlashingEnabled = featureFlags.experimentalFlashing
 const fastbootDiagnosticsEnabled = featureFlags.fastbootDiagnostics
+const allowUnverifiedRomOverride = featureFlags.allowUnverifiedRomOverride
 const { normalizedCodename, status, result, errorMessage, selectedRomId } =
   storeToRefs(catalogStore)
 const {
@@ -55,15 +60,27 @@ const {
   result: downloadResult,
   errorMessage: downloadError,
   showCorsFallback,
-  localFile
+  selectedStreamingHostname,
+  selectedMirrorResumable,
+  mirrorState,
+  attemptedStreamingHostnames,
+  localFile,
+  workspaceSupported,
+  workspaceDirectoryName,
+  workspaceChoosing
 } = storeToRefs(romDownloadStore)
 const {
   status: inspectionStatus,
   progress: inspectionProgress,
+  processingProgress,
+  archiveStatus,
+  scriptsStatus,
+  planStatus,
   plans: flashPlans,
   selectedMode,
   selectedPlan,
   inspection,
+  integrity: packageIntegrity,
   errorMessage: inspectionError
 } = storeToRefs(packageInspectionStore)
 const {
@@ -77,13 +94,24 @@ const searchText = ref('')
 const selectedDevice = ref<XiaomiDeviceIndexEntry | null>(null)
 const selectedRegion = ref<XiaomiRegionFilter>('all')
 const selectedOs = ref<XiaomiOsFilterValue>('all')
+const selectedReleaseChannel = ref<XiaomiReleaseChannelFilterValue>('all')
+const romListCollapsed = ref(false)
 let requestedRegion: string | null = null
 let requestedOs: string | null = null
+let requestedReleaseChannel: string | null = null
 
 const regionTabs = computed(() => getXiaomiRegionTabs(result.value?.roms ?? []))
 const osOptions = computed(() => getXiaomiOsFilters(result.value?.roms ?? [], selectedRegion.value))
+const releaseChannelOptions = computed(() =>
+  getXiaomiReleaseChannelFilters(result.value?.roms ?? [], selectedRegion.value, selectedOs.value)
+)
 const filteredRoms = computed(() =>
-  filterXiaomiRoms(result.value?.roms ?? [], selectedRegion.value, selectedOs.value)
+  filterXiaomiRoms(
+    result.value?.roms ?? [],
+    selectedRegion.value,
+    selectedOs.value,
+    selectedReleaseChannel.value
+  )
 )
 const selectedRom = computed(
   () => result.value?.roms.find((rom) => rom.id === selectedRomId.value) ?? null
@@ -99,6 +127,11 @@ const comboboxError = computed(() => {
   if (status.value === 'error' && !normalizedCodename.value) return errorMessage.value
   return deviceSearchStatus.value === 'error' ? deviceSearchError.value : null
 })
+const romSourceSafetyPassed = computed(
+  () =>
+    romDetails.value !== null &&
+    hasSafeXiaomiRomSource(romDetails.value.mirrors, romDetails.value.filename)
+)
 
 function firstQueryValue(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null
@@ -114,12 +147,15 @@ async function searchCodename(codename: string): Promise<void> {
   packageInspectionStore.reset()
   selectedRegion.value = 'all'
   selectedOs.value = 'all'
+  selectedReleaseChannel.value = 'all'
+  romListCollapsed.value = false
   await catalogStore.search(codename)
 }
 
 function selectDevice(entry: XiaomiDeviceIndexEntry): void {
   requestedRegion = null
   requestedOs = null
+  requestedReleaseChannel = null
   selectedDevice.value = entry
   searchText.value = entry.displayName
   deviceSearchStore.clearSuggestions()
@@ -145,6 +181,7 @@ function searchDirectly(value: string): void {
   searchText.value = indexedDevice?.displayName ?? codename
   requestedRegion = null
   requestedOs = null
+  requestedReleaseChannel = null
   void searchCodename(codename)
 }
 
@@ -159,7 +196,8 @@ function syncUrl(): void {
       q: searchText.value || normalizedCodename.value,
       device: normalizedCodename.value,
       region: selectedRegion.value,
-      os: selectedOs.value
+      os: selectedOs.value,
+      channel: selectedReleaseChannel.value
     }
   })
 }
@@ -167,19 +205,32 @@ function syncUrl(): void {
 function refreshArchive(): void {
   requestedRegion = selectedRegion.value
   requestedOs = selectedOs.value
+  requestedReleaseChannel = selectedReleaseChannel.value
   void catalogStore.refresh()
 }
 
-function readDetails(): void {
-  if (selectedRom.value) void romDetailsStore.load(selectedRom.value)
+function selectRom(romId: string): void {
+  catalogStore.selectRom(romId)
+  romListCollapsed.value = true
 }
 
-function downloadRom(mirrorId: string): void {
-  if (romDetails.value) void romDownloadStore.download(romDetails.value, mirrorId)
+function downloadRom(): void {
+  if (romDetails.value) void romDownloadStore.download(romDetails.value)
+}
+
+function selectLocalTgz(file: File): void {
+  if (romDetails.value) void romDownloadStore.selectLocalFile(file, romDetails.value.md5)
 }
 
 function inspectPackage(): void {
-  if (localFile.value) void packageInspectionStore.inspect(localFile.value)
+  if (localFile.value) {
+    void packageInspectionStore.inspect(localFile.value, {
+      expectedMd5: romDetails.value?.md5 ?? null,
+      checksumReferenceSource: 'XiaomiFirmwareUpdater',
+      expectedSizeText: romDetails.value?.sizeText ?? null,
+      catalogCodename: romDetails.value?.codename ?? null
+    })
+  }
 }
 
 watch(selectedRomId, () => {
@@ -187,7 +238,12 @@ watch(selectedRomId, () => {
   romDownloadStore.reset()
   packageInspectionStore.reset()
   flashSessionStore.reset()
-  if (selectedRomId.value) flashSessionStore.setStage('rom-selected')
+  const rom = selectedRom.value
+  romListCollapsed.value = rom !== null
+  if (rom) {
+    flashSessionStore.setStage('rom-selected')
+    void romDetailsStore.load(rom)
+  }
 })
 watch(detailsStatus, (value) => {
   if (value === 'loading') flashSessionStore.setStage('details-loading')
@@ -199,12 +255,30 @@ watch(romDetails, (value) => {
 watch(
   () => downloadProgress.value.phase,
   (phase) => {
-    if (['choosing-destination', 'downloading', 'verifying'].includes(phase)) {
+    if (
+      ['checking-source', 'preparing-destination', 'downloading', 'paused', 'verifying'].includes(
+        phase
+      )
+    ) {
       flashSessionStore.setStage('downloading')
     }
   }
 )
-watch(localFile, () => packageInspectionStore.reset())
+watch(localFile, (file) => {
+  packageInspectionStore.reset()
+  if (file) {
+    void packageInspectionStore.inspect(file, {
+      expectedMd5: romDetails.value?.md5 ?? null,
+      checksumReferenceSource: 'XiaomiFirmwareUpdater',
+      expectedSizeText: romDetails.value?.sizeText ?? null,
+      catalogCodename: romDetails.value?.codename ?? null
+    })
+  }
+})
+
+watch(packageIntegrity, (evidence) => {
+  if (evidence) romDownloadStore.applyIntegrityEvidence(evidence)
+})
 
 watch(result, (catalog) => {
   if (!catalog) return
@@ -218,8 +292,20 @@ watch(result, (catalog) => {
   selectedOs.value = availableOs.some((option) => option.value === requestedOs)
     ? (requestedOs as XiaomiOsFilterValue)
     : 'all'
+
+  const availableReleaseChannels = getXiaomiReleaseChannelFilters(
+    catalog.roms,
+    selectedRegion.value,
+    selectedOs.value
+  )
+  selectedReleaseChannel.value = availableReleaseChannels.some(
+    (option) => option.value === requestedReleaseChannel
+  )
+    ? (requestedReleaseChannel as XiaomiReleaseChannelFilterValue)
+    : 'all'
   requestedRegion = null
   requestedOs = null
+  requestedReleaseChannel = null
   syncUrl()
 })
 
@@ -227,9 +313,22 @@ watch(selectedRegion, () => {
   if (!osOptions.value.some((option) => option.value === selectedOs.value)) {
     selectedOs.value = 'all'
   }
+  if (
+    !releaseChannelOptions.value.some((option) => option.value === selectedReleaseChannel.value)
+  ) {
+    selectedReleaseChannel.value = 'all'
+  }
   syncUrl()
 })
-watch(selectedOs, syncUrl)
+watch(selectedOs, () => {
+  if (
+    !releaseChannelOptions.value.some((option) => option.value === selectedReleaseChannel.value)
+  ) {
+    selectedReleaseChannel.value = 'all'
+  }
+  syncUrl()
+})
+watch(selectedReleaseChannel, syncUrl)
 
 onMounted(async () => {
   await deviceSearchStore.ensureIndex()
@@ -253,6 +352,7 @@ onMounted(async () => {
     searchText.value = queryText ?? selectedDevice.value.displayName
     requestedRegion = firstQueryValue(route.query.region)
     requestedOs = firstQueryValue(route.query.os)
+    requestedReleaseChannel = firstQueryValue(route.query.channel)
     await searchCodename(codename)
   } catch {
     await catalogStore.search(device)
@@ -356,12 +456,18 @@ onBeforeUnmount(() => {
           >
             <XiaomiRegionNavigator v-model="selectedRegion" :tabs="regionTabs" />
             <XiaomiOsFilter v-model="selectedOs" :options="osOptions" />
+            <XiaomiReleaseChannelFilter
+              v-model="selectedReleaseChannel"
+              :options="releaseChannelOptions"
+            />
           </section>
 
           <XiaomiRomList
+            :collapsed="romListCollapsed"
             :roms="filteredRoms"
             :selected-rom-id="selectedRomId"
-            @select="catalogStore.selectRom"
+            @select="selectRom"
+            @toggle-collapsed="romListCollapsed = !romListCollapsed"
           />
 
           <XiaomiSelectedRomPanel
@@ -371,7 +477,6 @@ onBeforeUnmount(() => {
             :device-display-name="deviceDisplayName"
             :loading-details="detailsStatus === 'loading'"
             :rom="selectedRom"
-            @read-details="readDetails"
           />
           <XiaomiRomDownloadPanel
             v-if="romDetails"
@@ -381,9 +486,22 @@ onBeforeUnmount(() => {
             :progress="downloadProgress"
             :result="downloadResult"
             :show-cors-fallback="showCorsFallback"
+            :selected-streaming-hostname="selectedStreamingHostname"
+            :selected-mirror-resumable="selectedMirrorResumable"
+            :mirror-state="mirrorState"
+            :attempted-streaming-hostnames="attemptedStreamingHostnames"
+            :workspace-choosing="workspaceChoosing"
+            :workspace-directory-name="workspaceDirectoryName"
+            :workspace-supported="workspaceSupported"
             @cancel="romDownloadStore.cancel"
+            @browser-fallback="romDownloadStore.useBrowserFallback"
+            @choose-workspace="romDownloadStore.chooseWorkspace"
             @download="downloadRom"
-            @select-local="romDownloadStore.selectLocalFile"
+            @continue-slow="romDownloadStore.continueSlowDownload"
+            @pause="romDownloadStore.pause"
+            @resume="romDownloadStore.resume"
+            @switch-mirror="romDownloadStore.switchMirror"
+            @select-local="selectLocalTgz"
           />
           <XiaomiFlashPlanPreview
             v-if="localFile"
@@ -391,6 +509,11 @@ onBeforeUnmount(() => {
             :filename="localFile.name"
             :plans="flashPlans"
             :progress="inspectionProgress"
+            :processing-progress="processingProgress"
+            :integrity-status="packageIntegrity?.status ?? null"
+            :archive-status="archiveStatus"
+            :scripts-status="scriptsStatus"
+            :plan-status="planStatus"
             :selected-mode="selectedMode"
             :status="inspectionStatus"
             @cancel="packageInspectionStore.cancel"
@@ -402,18 +525,41 @@ onBeforeUnmount(() => {
               experimentalFlashingEnabled &&
               localFile &&
               inspection &&
+              packageIntegrity &&
               selectedPlan &&
-              romDetails?.md5
+              romDetails &&
+              (romDetails.md5 || allowUnverifiedRomOverride)
             "
             :key="`${localFile.name}-${selectedPlan.mode}`"
             :codename="romDetails.codename"
+            checksum-reference-source="XiaomiFirmwareUpdater"
             :expected-md5="romDetails.md5"
+            :expected-size-text="romDetails.sizeText"
             :inspection="inspection"
+            :integrity-evidence="packageIntegrity"
             :plan="selectedPlan"
             :source-file="localFile"
+            :source-safety-passed="romSourceSafetyPassed"
+            @evidence-invalidated="inspectPackage"
           />
           <section
-            v-else-if="localFile && inspection && selectedPlan && romDetails?.md5"
+            v-else-if="
+              experimentalFlashingEnabled &&
+              localFile &&
+              inspection &&
+              selectedPlan &&
+              romDetails &&
+              !romDetails.md5 &&
+              !allowUnverifiedRomOverride
+            "
+            class="rounded-3xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100"
+          >
+            FlashPlan 預覽已完成，但此建置未啟用未驗證 ROM 人工授權。必須在建置時設定
+            <code>VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=true</code>；URL、localStorage
+            或頁面操作不能繞過。
+          </section>
+          <section
+            v-else-if="localFile && inspection && selectedPlan && romDetails"
             class="rounded-3xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100"
           >
             FlashPlan 預覽已完成。實體 Fastboot 刷寫仍在實驗階段，此建置未啟用裝置連線與刷入按鈕。

@@ -6,6 +6,7 @@ export const FASTBOOT_PREFLIGHT_VARIABLES = [
   'secure',
   'current-slot',
   'anti',
+  'crc',
   'is-userspace',
   'max-download-size'
 ] as const

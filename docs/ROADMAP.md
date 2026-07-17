@@ -14,7 +14,7 @@
 - 限制 entry 數量、路徑長度與總解壓大小，拒絕 path traversal。
 - 解析 `flash_all.bat`、`flash_all_except_storage.bat`、`flash_all_lock.bat`。
 - 將允許的命令轉成可預覽、可驗證的 FlashPlan。
-- 比較 BAT／SH，未知語法或不一致時禁止執行。
+- BAT 是唯一 canonical execution source；SH 只做 semantic diff。未知 BAT/Fastboot 語法仍阻止執行，已知差異以 warning/high-severity warning 顯示。
 - 只解析腳本內容，不執行 archive 內的 script。
 
 ## 已實作、待實體裝置驗證 — Fastboot

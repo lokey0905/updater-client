@@ -163,6 +163,10 @@ export class WebUsbFastbootTransport implements FastbootTransport {
     return this.runRestrictedCommand(command)
   }
 
+  executeOemCdms(): Promise<void> {
+    return this.runRestrictedCommand('oem cdms')
+  }
+
   async waitForDisconnect(): Promise<void> {
     try {
       await this.requireClient().waitForDisconnect()

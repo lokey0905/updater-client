@@ -4,6 +4,8 @@ import {
   filterXiaomiRoms,
   getDefaultXiaomiRegion,
   getXiaomiOsFilters,
+  getXiaomiReleaseChannel,
+  getXiaomiReleaseChannelFilters,
   getXiaomiRegionTabs
 } from '../services/romBrowserService'
 import type { XiaomiFastbootRom } from '../types'
@@ -12,14 +14,15 @@ function rom(
   id: string,
   region: XiaomiFastbootRom['region'],
   regionCode: string,
-  operatingSystem: XiaomiFastbootRom['operatingSystem']
+  operatingSystem: XiaomiFastbootRom['operatingSystem'],
+  branch: XiaomiFastbootRom['branch'] = 'Stable'
 ): XiaomiFastbootRom {
   return {
     id,
     codename: 'sea',
     deviceName: `Device ${region}`,
     operatingSystem,
-    branch: 'Stable',
+    branch,
     method: 'Fastboot',
     region,
     regionCode,
@@ -55,5 +58,36 @@ describe('romBrowserService', () => {
 
   it('only shows operating systems present in the selected region', () => {
     expect(getXiaomiOsFilters(roms, 'MI').map((filter) => filter.value)).toEqual(['all', 'hyperos'])
+  })
+
+  it('classifies Stable as formal and beta or weekly branches as development', () => {
+    expect(getXiaomiReleaseChannel(rom('stable', 'Taiwan', 'TW', 'MIUI', 'Stable'))).toBe('stable')
+    expect(getXiaomiReleaseChannel(rom('weekly', 'Taiwan', 'TW', 'MIUI', 'Weekly'))).toBe(
+      'development'
+    )
+    expect(getXiaomiReleaseChannel(rom('stable-beta', 'Taiwan', 'TW', 'MIUI', 'Stable Beta'))).toBe(
+      'development'
+    )
+    expect(getXiaomiReleaseChannel(rom('unknown', 'Taiwan', 'TW', 'MIUI', 'Unknown'))).toBe(
+      'unknown'
+    )
+  })
+
+  it('builds local formal and development filters with counts', () => {
+    const mixed = [
+      rom('stable', 'Taiwan', 'TW', 'MIUI', 'Stable'),
+      rom('weekly', 'Taiwan', 'TW', 'MIUI', 'Weekly'),
+      rom('public-beta', 'Taiwan', 'TW', 'MIUI', 'Public Beta')
+    ]
+
+    expect(getXiaomiReleaseChannelFilters(mixed, 'TW', 'miui')).toEqual([
+      { value: 'all', label: '全部', count: 3 },
+      { value: 'stable', label: '正式版', count: 1 },
+      { value: 'development', label: '開發版', count: 2 }
+    ])
+    expect(filterXiaomiRoms(mixed, 'TW', 'miui', 'development').map((item) => item.id)).toEqual([
+      'weekly',
+      'public-beta'
+    ])
   })
 })

@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { XiaomiFlashPlan } from '../../flash-plan/types'
+import type { ResolvedXiaomiFlashPlan } from '../../flash-plan/types'
 import { XiaomiFlashExecutionError, XiaomiFlashExecutor } from '../services/XiaomiFlashExecutor'
 import { MockFastbootTransport } from './mockFastbootTransport'
 
-function plan(): XiaomiFlashPlan {
+function plan(): ResolvedXiaomiFlashPlan {
   return {
     mode: 'clean-all-and-lock',
-    sourceScript: 'sea/flash_all_lock.bat',
+    policyMode: 'strict',
+    canonicalScript: 'sea/flash_all_lock.bat',
     operations: [
-      { type: 'assert-product', allowedProducts: ['sea'] },
       { type: 'flash', partition: 'boot', archivePath: 'images/boot.img' },
       { type: 'erase', partition: 'metadata' },
       { type: 'set-active', slot: 'a' },
@@ -19,19 +19,10 @@ function plan(): XiaomiFlashPlan {
       { type: 'reboot', target: 'system' }
     ],
     referencedFiles: ['images/boot.img', 'images/vendor_boot.img'],
-    missingFiles: [],
-    unsupportedLines: [],
-    ignoredLines: [],
     expectedProducts: ['sea'],
-    effects: {
-      wipesUserdata: false,
-      wipesMetadata: true,
-      locksBootloader: true,
-      changesSlot: true,
-      requiresFastbootd: false,
-      flashesCriticalPartitions: true
-    },
-    executable: true
+    resolvedVariables: { product: 'sea', anti: '0', crc: null },
+    resolutionHash: 'fixture-hash',
+    resolvedAt: new Date(0).toISOString()
   }
 }
 
@@ -75,13 +66,46 @@ describe('XiaomiFlashExecutor', () => {
     const transport = new MockFastbootTransport()
     const executor = new XiaomiFlashExecutor()
 
-    await executor.executeLock(transport, { type: 'lock-bootloader', command: 'flashing lock' }, 6)
+    await executor.executeLock(transport, { type: 'lock-bootloader', command: 'flashing lock' }, 5)
 
     expect(transport.calls).toEqual(['lock:flashing lock'])
     await executor.executePostLock(transport, plan())
     expect(transport.calls).toEqual(['lock:flashing lock', 'reboot:system'])
     await expect(
-      executor.executeLock(transport, { type: 'lock-bootloader', command: 'oem unlock' }, 6)
+      executor.executeLock(transport, { type: 'lock-bootloader', command: 'oem unlock' }, 5)
     ).rejects.toBeInstanceOf(XiaomiFlashExecutionError)
+  })
+
+  it('executes only the typed Xiaomi oem cdms operation and stops on failure', async () => {
+    const transport = new MockFastbootTransport()
+    const capturedLogs: Array<{ sourceScript: string | null; sourceLine: number | null }> = []
+    const vendorPlan: ResolvedXiaomiFlashPlan = {
+      ...plan(),
+      mode: 'clean-all',
+      operations: [
+        {
+          type: 'oem',
+          command: 'cdms',
+          args: [],
+          rawCommand: 'oem cdms',
+          sourceScript: 'sea/flash_all.bat',
+          sourceLine: 20
+        },
+        { type: 'reboot', target: 'system' }
+      ]
+    }
+
+    await new XiaomiFlashExecutor().executeMain(transport, vendorPlan, files, {
+      onLog: (entry) => capturedLogs.push(entry)
+    })
+    expect(transport.calls).toEqual(['oem cdms', 'reboot:system'])
+    expect(capturedLogs[0]).toMatchObject({ sourceScript: 'sea/flash_all.bat', sourceLine: 20 })
+
+    transport.calls.length = 0
+    transport.failOn = 'oem cdms'
+    await expect(
+      new XiaomiFlashExecutor().executeMain(transport, vendorPlan, files)
+    ).rejects.toBeInstanceOf(XiaomiFlashExecutionError)
+    expect(transport.calls).toEqual(['oem cdms'])
   })
 })

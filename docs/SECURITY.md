@@ -7,15 +7,17 @@
 ```dotenv
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
 VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
+VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
+VITE_ENABLE_MIFLASH_COMPATIBILITY=false
 ```
 
-兩個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、驗證 MD5、掃描 archive 及預覽 FlashPlan。
+四個旗標彼此獨立，且只接受精確字串 `true`。不得透過 URL query、localStorage、console command 或隱藏按鍵繞過。`VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true` 只掛載唯讀 getvar 頁面；不會啟用刷寫 UI。`VITE_ENABLE_EXPERIMENTAL_FLASHING=false` 時仍可查詢 ROM、下載或選擇 TGZ、計算雜湊、掃描 archive 及預覽 FlashPlan。`VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE` 預設關閉，只控制 `reference-unavailable` 的人工授權。`VITE_ENABLE_MIFLASH_COMPATIBILITY` 只允許已完整建模的 Xiaomi BAT dialect 與獨立確認的 `oem cdms` 候選流程。
 
 唯讀診斷透過 `ReadonlyFastbootProbe` facade 限制能力，Vue component 與 Pinia store 不持有完整 Fastboot transport。允許的方法只有 connect、disconnect、isConnected 與 getVariable；匯出使用固定欄位 allowlist，不包含 USB serial、USB device object 或本機路徑。
 
 ## 腳本 allowlist
 
-BAT／SH parser 不是完整 command interpreter，只辨識：
+BAT parser 不是完整 command interpreter。它先辨識完整 product／anti／CRC guard，再依原始行序抽取 literal：
 
 - `fastboot getvar`
 - `fastboot flash`
@@ -26,10 +28,11 @@ BAT／SH parser 不是完整 command interpreter，只辨識：
 - `fastboot reboot [bootloader|fastboot]`
 - `fastboot flashing lock`
 - `fastboot oem lock`
+- `fastboot oem <literal command> <literal args...>`（只有 `oem cdms` 有受限 transport adapter；unlock、lock、EDL 與未知 OEM 另受 blocking policy）
 
 註解、`echo`、`pause`、`set` 與已知的失敗停止 guard 可記錄為 ignored line。任何其他可能影響流程的命令、pipeline、條件控制、Bootloader unlock 或參數格式都會成為 `unsupportedLines`，令 FlashPlan `executable=false`。
 
-BAT 與 SH 同時存在時，標準化後的操作類型、partition、順序與檔案必須一致；不一致時禁止執行。`format` 與 `wipe` 保留不同 typed operation，不因名稱相近而合併。
+BAT 與 SH 同時存在時，以 BAT 作為唯一 canonical execution source。SH semantic diff 會列出 BAT-only、SH-only、reordered、conflicting、assertion 與 conditional 差異並顯示警告，但不會重排或刪除 BAT operation。`format` 與 `wipe` 保留不同 typed operation，不因名稱相近而合併。
 
 雖然 parser 會辨識 `format` 與 `fastboot -w`，兩者在完成實體裝置語義驗證前只允許預覽。Preflight 會回報 `unverified-write-semantics`，WebUSB adapter 也會回報 `unsupported`；不會把它們簡化成 `erase userdata`。
 
@@ -49,16 +52,21 @@ BAT 與 SH 同時存在時，標準化後的操作類型、partition、順序與
 - 裝置 `product` 位於腳本 `expectedProducts`。
 - `unlocked` 明確表示 Bootloader 已解鎖；unknown 或 locked 都禁止開始。
 - 所有引用 image 已提取且存在。
-- TGZ 已與可信上游 MD5 完成比對。
+- TGZ 為 `trusted-match`，或在獨立旗標開啟時完成 `reference-unavailable` 人工授權；`trusted-mismatch` 與 `not-calculated` 永遠阻止。
 - 使用者已選擇明確腳本模式。
 
 `secure`、`current-slot`、`anti`、`is-userspace` 與 `max-download-size` 會讀取並顯示；裝置不提供非必要值時標記 unknown。
 
-## MD5 政策
+## ROM 完整性政策
 
-- 上游提供合法 32 位 MD5：下載與本機 TGZ 必須串流計算並完全相符。
-- 上游標示 `Unknown`：允許下載、計算本機 MD5、archive inventory 與 FlashPlan preview，但禁止實際刷寫。
-- 不提供「忽略 checksum」或使用者自行輸入 MD5 的例外模式。
+- `trusted-match`：上游提供合法 32 位 MD5 且本機計算完全相符，正常進入既有 preflight。
+- `trusted-mismatch`：永久 hard block，不提供任何 override。
+- `not-calculated`：尚未完成本機 MD5/SHA-256，禁止進入刷寫。
+- `reference-unavailable`：只有專用建置旗標開啟、來源/大小/TGZ/腳本/image/product/unlocked/anti-rollback 等 hard checks 全部通過、三個獨立 checkbox 與 codename 確認完成後，才可繼續。
+- `reference-unavailable` 永遠不能選擇 `flash_all_lock`，也不能執行 `flashing lock`、`oem lock` 或其他 relock operation。
+- package anti 從 TGZ 內經大小、文字與非負整數驗證的 `images/anti_version.txt` 取得。裝置 anti 空值依 canonical BAT 語義視為 0；非空但無法解析或 `device anti > package anti` 形成不可覆寫的 hard block。
+- 本機 SHA-256 只作檔案識別與去識別 log，不標示為官方驗證成功。
+- 不提供全域「忽略所有安全檢查」或使用者自行輸入 checksum 的例外模式。
 
 ## ROM mirror
 
@@ -70,7 +78,9 @@ Parser 只接受 HTTPS、無 username/password、basename 與 TGZ filename 相�
 - `bigota.d.miui.com`
 - `hugeota.d.miui.com`
 
-互動式 DownloadService 另限制只使用 `bn.d.miui.com`；其他 mirror 只保留 metadata。CORS 失敗時提供官方新分頁及本機 TGZ fallback，不建立大型 CORS proxy。
+站內串流只會探測已通過相同 URL 安全驗證的官方 mirror。每個候選來源先以 `Range: bytes=0-0`、`credentials: omit` 讀取 1 byte；選定後 DownloadService 才以 `Range: bytes=0-` 串流完整檔案。候選優先序由程式固定，不能由使用者 URL 控制。`bn.d.miui.com` 只作為一般瀏覽器下載 fallback；使用者重新選取 TGZ 後必須先完成增量 MD5，才會進入 archive inspection。專案不建立大型 CORS proxy。
+
+下載暫停後只允許以已寫入 offset 發出新的 Range request；續傳 response 必須是 HTTP 206，若可讀取 `Content-Range` 則起點也必須完全相符。取消、續傳失敗或 MD5 不符時會盡力清空部分檔案，且不會將未驗證 TGZ 交給 archive inspection。
 
 ## WebUSB 權限
 

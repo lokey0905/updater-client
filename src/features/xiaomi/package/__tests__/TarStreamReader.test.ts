@@ -85,6 +85,32 @@ describe('TarStreamReader', () => {
       )
     ).rejects.toMatchObject({ name: 'AbortError' })
   })
+
+  it('drains bytes after the TAR end marker for single-pass upstream hashing', async () => {
+    const tar = createTar([{ name: 'root/flash_all.bat', content: '@echo off\r\n' }])
+    const trailing = Uint8Array.from([9, 8, 7, 6])
+    const sourceChunks: Uint8Array[] = []
+    for (let offset = 0; offset < tar.length; offset += 512) {
+      sourceChunks.push(tar.subarray(offset, offset + 512))
+    }
+    sourceChunks.push(trailing)
+    let sourceIndex = 0
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = sourceChunks[sourceIndex]
+          sourceIndex += 1
+          if (chunk) controller.enqueue(chunk)
+          else controller.close()
+        }
+      },
+      { highWaterMark: 0 }
+    )
+
+    await new TarStreamReader().scan(stream, { drainAfterEnd: true })
+
+    expect(sourceIndex).toBeGreaterThan(sourceChunks.length)
+  })
 })
 
 describe('inspectXiaomiTarStream', () => {

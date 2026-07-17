@@ -9,19 +9,21 @@ Web Flasher 是以 Vue 3、TypeScript、Pinia 與 Vite 開發的瀏覽器韌體�
 - 從版本碼辨識 Global、China、EEA、India、Taiwan 等地區。
 - 地區與 OS 本機篩選、URL query 保存、手機卡片、桌面表格與每次 20 筆版本。
 - 讀取 Fastboot detail card，解析 `.tgz` filename、MD5、mirror 與 changelog。
-- 歷史版本的上游 MD5 若為 `Unknown`，仍允許下載與預覽，但會提醒且不開放實際刷寫。
+- 歷史版本的上游 MD5 若為 `Unknown`，會標記為 `reference-unavailable`；只有建置時明確啟用人工授權、完成本機 MD5/SHA-256 與全部不可覆寫預檢後，才可繼續非 lock 模式。
 - 僅接受 HTTPS、白名單 hostname、相同 basename 且無 credentials 的下載 URL。
-- 上游 mirrors 仍會接受安全解析，但互動式下載固定使用 `bn.d.miui.com`，避免其他限速來源。
-- `showSaveFilePicker()` 後使用 `ReadableStream` 分塊寫入，並以增量 MD5 驗證。
+- 上游 mirrors 會先經安全解析；站內下載以 1 byte Range request 逐 ROM 探測 CORS，優先使用 `cdnorg.d.miui.com`，再由可讀取的官方鏡像執行單一 `Range: bytes=0-` 串流。瀏覽器下載 fallback 固定使用 `bn.d.miui.com`。
+- 使用者只需選擇一次 ROM 工作目錄；之後以 `ReadableStream` 分塊寫入該目錄，並以增量 MD5 與 SHA-256 計算完整性證據。
+- 站內串流可暫停與繼續；暫停會中止目前 response 並保存已寫入位元組，繼續時使用 HTTP Range 續傳，同時顯示滑動平均速度與預估剩餘時間。
+- 下載完成後直接將工作目錄中的 `File` 交給 TGZ inventory 與 FlashPlan 預覽；手動選擇的 TGZ 會先完成增量 MD5，再進入相同流程。
 - CORS 不允許程式讀取時，可開啟官方下載並選擇本機 TGZ。
 - 串流掃描 USTAR／PAX／GNU TAR，只將小型 `flash_all` 腳本讀入記憶體。
-- 解析 BAT／SH 允許清單並比較一致性，未知語法、缺檔或不一致時禁止執行。
+- 以 `flash_all*.bat` 作為唯一 canonical execution source，抽取 literal Fastboot 操作並辨識 product、anti-rollback 與 CRC guard；SH 只提供 semantic diff 與人工審查警告。
 - 第二次單趟串流只提取所選 FlashPlan 引用的 image。
 - Fastboot 套件動態載入，執行前檢查 product、unlocked、MD5、計畫與映像。
 - 分區操作依序執行、失敗立即停止；lock 需要刷寫全數成功後再次檢查與確認。
 - 進度、取消與預設不含 USB serial 的 JSON log 匯出。
 
-WebUSB 權限只會由使用者點擊「連接 Fastboot 裝置」後要求。FlashPlan parser 不會直接執行 BAT／SH；實驗流程只會執行經過標準化、預檢且由使用者確認的操作。未知命令、BAT／SH 不一致、product 不符、locked bootloader、缺少映像或 MD5 未驗證都會阻止執行。Fastboot 實體裝置流程尚未完成驗證，WebADB、Odin 與 Amlogic 不在目前實作範圍。
+WebUSB 權限只會由使用者點擊「連接 Fastboot 裝置」後要求。FlashPlan parser 不會直接執行 BAT／SH；實驗流程只會執行經過標準化、預檢且由使用者確認的操作。checksum mismatch、未知 BAT/Fastboot 命令、product 不符、locked bootloader、anti-rollback failure 或缺少映像都會永久阻止執行。BAT／SH 差異會顯示為 warning/high-severity warning，但不會改寫 canonical BAT 的操作或順序。Fastboot 實體裝置流程尚未完成驗證，WebADB、Odin 與 Amlogic 不在目前實作範圍。
 
 `format` 與 `fastboot -w` 目前保留為不同 FlashPlan operation，可解析與預覽；在實體裝置語義驗證完成前，preflight 與 WebUSB adapter 都會拒絕執行。
 
@@ -63,12 +65,16 @@ Xiaomi 功能不依賴 `VITE_API_HOSTNAME`；未設定舊 LineageOS API 變數�
 ```dotenv
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
 VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
+VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
+VITE_ENABLE_MIFLASH_COMPATIBILITY=false
 VITE_BASE_PATH=/
 ```
 
 - `VITE_ENABLE_FASTBOOT_DIAGNOSTICS=true`：只開放連線、逐項讀取 getvar 與去識別 JSON 匯出，不需要啟用刷寫。
 - `VITE_ENABLE_EXPERIMENTAL_FLASHING=false`：保留 ROM 查詢、下載、MD5、TGZ inventory 與 FlashPlan preview，但不顯示實體刷寫 UI。
 - `VITE_ENABLE_EXPERIMENTAL_FLASHING=true`：顯示「實驗性 Fastboot 刷寫」，仍必須通過既有 product、unlocked、MD5、檔案與計畫 preflight。
+- `VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=true`：只對 `reference-unavailable` 開放三重確認與 codename 輸入；不會覆寫 checksum mismatch、來源、大小、TGZ、腳本、image、product、解鎖或 anti-rollback 阻擋，也永遠禁止 lock。
+- `VITE_ENABLE_MIFLASH_COMPATIBILITY=true`：BAT 為唯一 canonical source；允許完整辨識的 Xiaomi guard 與經獨立確認的 `oem cdms` 候選流程。未知控制流程、未知 OEM、unlock/EDL、缺檔或 preflight 失敗仍是 hard block。
 
 本機唯讀實機測試建議使用：
 
@@ -102,13 +108,13 @@ VITE_XFU_RAW_BASE_URL=https://raw.githubusercontent.com
 
 ROM metadata is sourced from the open-source [XiaomiFirmwareUpdater/xmfirmwareupdater.github.io](https://github.com/XiaomiFirmwareUpdater/xmfirmwareupdater.github.io) repository.
 
-ROM 檔案由解析出的 Xiaomi 官方 mirror 提供；網頁下載固定使用 `bn.d.miui.com`。本專案會驗證 URL 與 MD5，但不擁有或修改 ROM。
+ROM 檔案由解析出的 Xiaomi 官方 mirror 提供；站內串流優先使用 `cdnorg.d.miui.com`，但會依每個 ROM 物件的實際 CORS 結果改用其他白名單鏡像。一般瀏覽器下載使用 `bn.d.miui.com`。本專案會驗證 URL 與 MD5，但不擁有或修改 ROM。
 
 ## 瀏覽器下載行為
 
-串流儲存需要支援 File System Access API 的瀏覽器。Mirror 若封鎖跨來源 JavaScript，畫面會提供官方新分頁下載與本機 TGZ 選擇；專案不建立大型 CORS proxy。
+串流儲存需要支援 File System Access API 的瀏覽器。下載前以 CORS safelisted 的 `Range: bytes=0-0` 依優先序探測官方鏡像；選定後以 Range request 串流。暫停會提交目前的部分檔案，繼續時以 `Range: bytes=<offset>-` 續寫；來源若沒有回傳 `206 Partial Content` 就拒絕接續，以免形成損壞檔案。CORS 可能依 ROM 物件不同，替代鏡像也可能限速；全部不可讀時提供 `bn.d.miui.com` 新分頁下載與本機 TGZ 選擇，專案不建立大型 CORS proxy。
 
-上游有 MD5 時，下載完成代表 TGZ MD5 符合來源資料；上游標示 `Unknown` 時只計算本機 MD5，不宣稱驗證成功。開始刷寫前仍須重新選擇本機 TGZ、串流驗證、檢查腳本、提取映像、連接裝置並通過預檢。
+上游有 MD5 時，下載完成代表 TGZ MD5 符合來源資料；上游標示 `Unknown` 時會計算本機 MD5 與 SHA-256，但不宣稱官方驗證成功。人工授權只在獨立建置旗標開啟時可用，且不能用 URL、localStorage 或單一 checkbox 繞過。
 
 ## 部署
 
@@ -118,6 +124,8 @@ GitHub Pages workflow 使用：
 VITE_BASE_PATH=/updater-client/
 VITE_ENABLE_EXPERIMENTAL_FLASHING=false
 VITE_ENABLE_FASTBOOT_DIAGNOSTICS=false
+VITE_ALLOW_UNVERIFIED_ROM_OVERRIDE=false
+VITE_ENABLE_MIFLASH_COMPATIBILITY=false
 ```
 
 預期網址：

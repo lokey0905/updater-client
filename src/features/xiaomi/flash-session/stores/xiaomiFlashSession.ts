@@ -1,9 +1,23 @@
 import { defineStore } from 'pinia'
 import { markRaw, ref, shallowRef } from 'vue'
 
+import { featureFlags } from '@/config/features'
+import {
+  createNotCalculatedIntegrityEvidence,
+  type RomIntegrityEvidence
+} from '@/core/download/RomIntegrity'
+import {
+  browserRomIntegrityEvidenceService,
+  type RomArchiveIntegrityEvidence,
+  type RomIntegrityEvidenceService
+} from '@/core/download/RomIntegrityEvidenceService'
 import { WebUsbFastbootTransport } from '@/core/transports/fastboot/WebUsbFastbootTransport'
 
-import type { XiaomiFlashOperation, XiaomiFlashPlan } from '../../flash-plan/types'
+import type {
+  ResolvedXiaomiFlashPlan,
+  XiaomiFlashPlan,
+  XiaomiResolvedFlashOperation
+} from '../../flash-plan/types'
 import {
   XiaomiImageExtractor,
   type XiaomiExtractionDirectoryHandle,
@@ -17,11 +31,16 @@ import {
   XiaomiLocalTgzVerifier,
   type XiaomiLocalTgzVerificationProgress
 } from '../services/XiaomiLocalTgzVerifier'
+import { evaluateRomFlashPolicy } from '../services/romFlashPolicy'
+import { sanitizeFlashLogMessage } from '../services/sanitizeFlashLog'
 import type {
+  RomFlashPolicyContext,
   XiaomiFlashExecutionProgress,
+  XiaomiFlashIntegrityLogMetadata,
   XiaomiFlashLogEntry,
   XiaomiFlashSessionState,
-  XiaomiPreflightResult
+  XiaomiPreflightResult,
+  UnverifiedRomAcknowledgements
 } from '../types'
 
 export interface XiaomiFlashSessionDependencies {
@@ -30,6 +49,8 @@ export interface XiaomiFlashSessionDependencies {
   executor: XiaomiFlashExecutor
   extractor: XiaomiImageExtractor
   verifier: XiaomiLocalTgzVerifier
+  evidenceService?: RomIntegrityEvidenceService
+  allowUnverifiedRomOverride: boolean
 }
 
 const idleExecutionProgress = (): XiaomiFlashExecutionProgress => ({
@@ -55,12 +76,21 @@ export function createXiaomiFlashSessionStore(
   const executor = markRaw(dependencies.executor)
   const extractor = markRaw(dependencies.extractor)
   const verifier = markRaw(dependencies.verifier)
+  const evidenceService = markRaw(
+    dependencies.evidenceService ?? browserRomIntegrityEvidenceService
+  )
 
   return defineStore(storeId, () => {
     const state = ref<XiaomiFlashSessionState>('idle')
     const codename = ref<string | null>(null)
-    const expectedMd5 = ref<string | null>(null)
+    const sourceSafetyPassed = ref(false)
+    const integrity = ref<RomIntegrityEvidence>(createNotCalculatedIntegrityEvidence())
+    const unverifiedRomOverrideAccepted = ref(false)
+    const acknowledgementTimestamp = ref<string | null>(null)
     const activePlan = shallowRef<XiaomiFlashPlan | null>(null)
+    const activeResolvedPlan = shallowRef<ResolvedXiaomiFlashPlan | null>(null)
+    const confirmedResolutionHash = ref<string | null>(null)
+    const vendorCommandConfirmed = ref(false)
     const md5Progress = ref<XiaomiLocalTgzVerificationProgress | null>(null)
     const extractionProgress = ref<XiaomiImageExtractionProgress | null>(null)
     const preflight = ref<XiaomiPreflightResult | null>(null)
@@ -72,6 +102,7 @@ export function createXiaomiFlashSessionStore(
     let reconnectResolve: (() => void) | null = null
     let reconnectReject: ((reason: unknown) => void) | null = null
     let reconnectTarget: 'bootloader' | 'fastboot' | null = null
+    let activePolicyContext: RomFlashPolicyContext | null = null
 
     function setStage(stage: XiaomiFlashSessionState): void {
       if (
@@ -83,30 +114,79 @@ export function createXiaomiFlashSessionStore(
       }
     }
 
-    async function verifyPackage(file: File, md5: string, deviceCodename: string): Promise<void> {
+    async function verifyPackage(
+      file: File,
+      md5: string | null,
+      sizeText: string | null,
+      deviceCodename: string,
+      referenceSource: string | null,
+      safeSource: boolean
+    ): Promise<void> {
       cancelActiveWork()
       resetResults()
       runtime.setSourceFile(file)
-      expectedMd5.value = md5.toLowerCase()
+      sourceSafetyPassed.value = safeSource
+      integrity.value = createNotCalculatedIntegrityEvidence()
+      unverifiedRomOverrideAccepted.value = false
+      acknowledgementTimestamp.value = null
       codename.value = deviceCodename.toLowerCase()
       const controller = new AbortController()
       activeController = controller
       state.value = 'inspecting'
 
       try {
-        const calculated = await verifier.verify(file, md5, {
+        const evidence = await verifier.verify(file, md5, sizeText, referenceSource, {
           signal: controller.signal,
           onProgress(progress) {
             if (activeController === controller) md5Progress.value = progress
           }
         })
         if (activeController !== controller) return
-        runtime.markMd5Verified(calculated)
+        runtime.setIntegrityEvidence(evidence)
+        integrity.value = evidence
+        if (evidence.status === 'trusted-mismatch') {
+          fail('TGZ 的 MD5 與可信參考值不符，此狀態永久禁止覆寫。')
+          return
+        }
         state.value = 'downloaded'
       } catch (error: unknown) {
         handleFailure(error, '無法驗證本機 TGZ。')
       } finally {
         if (activeController === controller) activeController = null
+      }
+    }
+
+    async function useIntegrityEvidence(
+      file: File,
+      evidence: RomArchiveIntegrityEvidence,
+      deviceCodename: string,
+      safeSource: boolean,
+      options: { strict?: boolean; scriptHashes?: Record<string, string> } = {}
+    ): Promise<boolean> {
+      cancelActiveWork()
+      resetResults()
+      sourceSafetyPassed.value = safeSource
+      codename.value = deviceCodename.toLowerCase()
+      state.value = 'inspecting'
+
+      try {
+        const validation = await evidenceService.validate(file, evidence, options)
+        if (!validation.valid) {
+          fail(`完整性證據已失效，必須重新完整雜湊與掃描（${validation.reason}）。`)
+          return false
+        }
+        if (evidence.status === 'trusted-mismatch') {
+          fail('TGZ 的 MD5 與可信參考值不符，此狀態永久禁止覆寫。')
+          return false
+        }
+        runtime.setSourceFile(file)
+        runtime.setIntegrityEvidence(evidence)
+        integrity.value = evidence
+        state.value = 'downloaded'
+        return true
+      } catch (error: unknown) {
+        handleFailure(error, '無法快速重新驗證 TGZ 完整性證據。')
+        return false
       }
     }
 
@@ -116,9 +196,15 @@ export function createXiaomiFlashSessionStore(
       directory: XiaomiExtractionDirectoryHandle
     ): Promise<void> {
       const source = runtime.getSourceFile()
-      const md5 = expectedMd5.value
-      if (!source || !md5 || !runtime.isMd5Verified(md5)) {
-        fail('必須先完成 TGZ MD5 驗證。')
+      const evidence = runtime.getIntegrityEvidence()
+      if (
+        !source ||
+        evidence.status === 'not-calculated' ||
+        evidence.status === 'trusted-mismatch' ||
+        !evidence.calculatedMd5 ||
+        (evidence.status === 'reference-unavailable' && !evidence.calculatedSha256)
+      ) {
+        fail('必須先完成 TGZ 所需的雜湊檢查，且 checksum 不得不相符。')
         return
       }
       if (!plan.executable) {
@@ -130,6 +216,9 @@ export function createXiaomiFlashSessionStore(
       const controller = new AbortController()
       activeController = controller
       activePlan.value = plan
+      activeResolvedPlan.value = null
+      confirmedResolutionHash.value = null
+      vendorCommandConfirmed.value = false
       extractionProgress.value = {
         filesExtracted: 0,
         totalFiles: plan.referencedFiles.length,
@@ -158,8 +247,8 @@ export function createXiaomiFlashSessionStore(
 
     async function connectAndPreflight(): Promise<void> {
       const plan = activePlan.value
-      const md5 = expectedMd5.value
-      if (!plan || !md5) {
+      const evidence = runtime.getIntegrityEvidence()
+      if (!plan || evidence.status === 'not-calculated') {
         fail('尚未選擇並提取 FlashPlan。')
         return
       }
@@ -173,20 +262,59 @@ export function createXiaomiFlashSessionStore(
           runtime.getTransport(),
           plan,
           runtime.getExtractedFiles(),
-          runtime.isMd5Verified(md5)
+          {
+            integrity: evidence,
+            tgzSafetyPassed: true,
+            sourceSafetyPassed: sourceSafetyPassed.value,
+            allowUnverifiedRomOverride: dependencies.allowUnverifiedRomOverride,
+            unverifiedRomOverrideAccepted: unverifiedRomOverrideAccepted.value
+          }
         )
         preflight.value = result
-        state.value = result.passed ? 'plan-ready' : 'failed'
-        if (!result.passed) errorMessage.value = 'Fastboot 執行前預檢未通過。'
+        activeResolvedPlan.value = result.resolvedPlan
+        activePolicyContext = result.policyContext
+        if (result.policy.hardBlockReasons.length > 0) {
+          state.value = 'failed'
+          errorMessage.value = 'Fastboot 執行前預檢未通過。'
+        } else if (result.policy.overrideRequired && !result.policy.allowed) {
+          state.value = 'awaiting-unverified-rom-authorization'
+        } else {
+          state.value = 'plan-ready'
+        }
       } catch (error: unknown) {
         handleFailure(error, '無法連接或讀取 Fastboot 裝置。')
       }
     }
 
     async function startFlashing(): Promise<void> {
-      const plan = activePlan.value
-      if (!plan || !preflight.value?.passed || state.value !== 'plan-ready') {
+      const parsedPlan = activePlan.value
+      const plan = activeResolvedPlan.value
+      const currentPreflight = preflight.value
+      if (
+        !parsedPlan ||
+        !plan ||
+        !currentPreflight ||
+        !activePolicyContext ||
+        state.value !== 'plan-ready' ||
+        confirmedResolutionHash.value !== plan.resolutionHash
+      ) {
         fail('Fastboot 執行前預檢尚未通過。')
+        return
+      }
+      if (
+        plan.operations.some((operation) => operation.type === 'oem') &&
+        !vendorCommandConfirmed.value
+      ) {
+        fail('必須單獨確認 canonical BAT 中的 Xiaomi oem cdms。')
+        return
+      }
+      const policy = evaluateRomFlashPolicy({
+        ...activePolicyContext,
+        unverifiedRomOverrideAccepted: unverifiedRomOverrideAccepted.value
+      })
+      preflight.value = { ...currentPreflight, passed: policy.allowed, policy }
+      if (!policy.allowed) {
+        fail('ROM 安全政策未通過，無法開始刷寫。')
         return
       }
 
@@ -270,13 +398,14 @@ export function createXiaomiFlashSessionStore(
       enteredCodename: string,
       explicitlyConfirmed: boolean
     ): Promise<void> {
-      const plan = activePlan.value
+      const plan = activeResolvedPlan.value
       if (
         state.value !== 'awaiting-lock-confirmation' ||
         !plan ||
         !codename.value ||
         enteredCodename.trim().toLowerCase() !== codename.value ||
-        !explicitlyConfirmed
+        !explicitlyConfirmed ||
+        !preflight.value?.policy.lockAllowed
       ) {
         errorMessage.value = '請輸入正確 codename 並完成第二次明確確認。'
         return
@@ -287,7 +416,7 @@ export function createXiaomiFlashSessionStore(
           (
             item
           ): item is {
-            operation: Extract<XiaomiFlashOperation, { type: 'lock-bootloader' }>
+            operation: Extract<XiaomiResolvedFlashOperation, { type: 'lock-bootloader' }>
             index: number
           } => item.operation.type === 'lock-bootloader'
         )
@@ -320,6 +449,56 @@ export function createXiaomiFlashSessionStore(
       }
     }
 
+    function authorizeUnverifiedRom(
+      enteredCodename: string,
+      acknowledgements: UnverifiedRomAcknowledgements
+    ): void {
+      const currentPreflight = preflight.value
+      if (
+        state.value !== 'awaiting-unverified-rom-authorization' ||
+        !currentPreflight ||
+        !activePolicyContext ||
+        !codename.value ||
+        enteredCodename.trim().toLowerCase() !== codename.value ||
+        !acknowledgements.understandsNoTrustedChecksum ||
+        !acknowledgements.understandsLocalHashesAreNotOfficial ||
+        !acknowledgements.acceptsDeviceRiskAndNoRelock
+      ) {
+        errorMessage.value = '請完成三項獨立確認並輸入正確的 codename。'
+        return
+      }
+
+      const policy = evaluateRomFlashPolicy({
+        ...activePolicyContext,
+        unverifiedRomOverrideAccepted: true
+      })
+      if (!policy.allowed || policy.hardBlockReasons.length > 0 || policy.lockAllowed) {
+        preflight.value = { ...currentPreflight, passed: false, policy }
+        errorMessage.value = 'ROM 仍有不可覆寫的安全阻擋，無法繼續。'
+        return
+      }
+
+      unverifiedRomOverrideAccepted.value = true
+      acknowledgementTimestamp.value = new Date().toISOString()
+      preflight.value = { ...currentPreflight, passed: true, policy }
+      errorMessage.value = null
+      state.value = 'plan-ready'
+    }
+
+    function confirmResolvedPlan(resolutionHash: string, confirmVendorCommand: boolean): void {
+      const plan = activeResolvedPlan.value
+      if (!plan || state.value !== 'plan-ready' || resolutionHash !== plan.resolutionHash) {
+        confirmedResolutionHash.value = null
+        vendorCommandConfirmed.value = false
+        errorMessage.value = '最終操作清單已變更，請重新確認 ResolvedFlashPlan。'
+        return
+      }
+      const containsVendorCommand = plan.operations.some((operation) => operation.type === 'oem')
+      confirmedResolutionHash.value = resolutionHash
+      vendorCommandConfirmed.value = containsVendorCommand ? confirmVendorCommand : false
+      errorMessage.value = null
+    }
+
     function cancel(): void {
       activeController?.abort()
       activeController = null
@@ -335,22 +514,40 @@ export function createXiaomiFlashSessionStore(
       runtime.reset()
       state.value = 'idle'
       codename.value = null
-      expectedMd5.value = null
+      sourceSafetyPassed.value = false
+      integrity.value = createNotCalculatedIntegrityEvidence()
+      unverifiedRomOverrideAccepted.value = false
+      acknowledgementTimestamp.value = null
       activePlan.value = null
+      activeResolvedPlan.value = null
+      confirmedResolutionHash.value = null
+      vendorCommandConfirmed.value = false
       resetResults()
     }
 
     function exportLogs(includeProduct = false): Blob {
+      const evidence = runtime.getIntegrityEvidence()
+      const integrityMetadata: XiaomiFlashIntegrityLogMetadata = {
+        integrityStatus: evidence.status,
+        calculatedMd5: evidence.calculatedMd5,
+        calculatedSha256: evidence.calculatedSha256,
+        checksumReferenceSource: evidence.checksumReferenceSource,
+        unverifiedRomOverrideAccepted: unverifiedRomOverrideAccepted.value,
+        acknowledgementTimestamp: acknowledgementTimestamp.value,
+        selectedMode: activePlan.value?.mode ?? null
+      }
       const sanitizedLogs = logs.value.map((entry) => ({
         ...entry,
-        message:
-          entry.message?.replace(/\bserial(?:no)?\s*[:=]\s*\S+/gi, 'serial=[redacted]') ?? null
+        message: sanitizeFlashLogMessage(entry.message)
       }))
       const payload = {
         exportedAt: new Date().toISOString(),
         state: state.value,
         codename: codename.value,
-        mode: activePlan.value?.mode ?? null,
+        canonicalScript: activeResolvedPlan.value?.canonicalScript ?? null,
+        resolvedPlanHash: activeResolvedPlan.value?.resolutionHash ?? null,
+        vendorCommandConfirmed: vendorCommandConfirmed.value,
+        ...integrityMetadata,
         ...(includeProduct ? { product: preflight.value?.identity.variables.product ?? null } : {}),
         logs: sanitizedLogs
       }
@@ -401,10 +598,14 @@ export function createXiaomiFlashSessionStore(
       md5Progress.value = null
       extractionProgress.value = null
       preflight.value = null
+      activePolicyContext = null
       execution.value = idleExecutionProgress()
       logs.value = []
       errorMessage.value = null
       activePlan.value = null
+      activeResolvedPlan.value = null
+      confirmedResolutionHash.value = null
+      vendorCommandConfirmed.value = false
     }
 
     function fail(message: string): void {
@@ -432,16 +633,23 @@ export function createXiaomiFlashSessionStore(
       state,
       codename,
       activePlan,
+      activeResolvedPlan,
+      confirmedResolutionHash,
+      vendorCommandConfirmed,
       md5Progress,
       extractionProgress,
       preflight,
+      integrity,
       execution,
       logs,
       errorMessage,
       setStage,
       verifyPackage,
+      useIntegrityEvidence,
       extractImages,
       connectAndPreflight,
+      authorizeUnverifiedRom,
+      confirmResolvedPlan,
       startFlashing,
       reconnectDevice,
       confirmBootloaderLock,
@@ -460,5 +668,6 @@ export const useXiaomiFlashSessionStore = createXiaomiFlashSessionStore({
   preflight: new XiaomiFastbootPreflightService(),
   executor: new XiaomiFlashExecutor(),
   extractor: new XiaomiImageExtractor(),
-  verifier: new XiaomiLocalTgzVerifier()
+  verifier: new XiaomiLocalTgzVerifier(),
+  allowUnverifiedRomOverride: featureFlags.allowUnverifiedRomOverride
 })
